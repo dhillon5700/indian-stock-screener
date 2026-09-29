@@ -1,0 +1,5 @@
+# Point-in-time index change log. Hand-audited; see swing/data/reference/README.md for sourcing.
+# effective_date = first trading day the change applies (NOT the announcement date), YYYY-MM-DD.
+# index_name in: nifty500, nifty50, niftynext50, niftymidcap150, niftysmallcap250
+# action: add | remove.  symbol: NSE symbol as it traded on that date (renames are resolved automatically).
+effective_date,index_name,action,symbol,note

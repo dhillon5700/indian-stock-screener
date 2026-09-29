@@ -1,0 +1,32 @@
+{% extends "base.html" %}
+{% block title %}Data quality{% endblock %}
+{% block heading %}Data quality — run {{ data.run_id }}{% endblock %}
+{% block content %}
+{% if data.survivorship.warning %}
+<div class="card warn"><b>Survivorship bias:</b> {{ data.survivorship.warning }}</div>
+{% endif %}
+<div class="card">
+  <div class="grid">
+    <div class="stat"><span class="muted">Issues</span><b>{{ data.summary.n_issues }}</b></div>
+    <div class="stat"><span class="muted">Errors</span><b class="err">{{ data.summary.by_severity.get('error', 0) }}</b></div>
+    <div class="stat"><span class="muted">Warnings</span><b>{{ data.summary.by_severity.get('warn', 0) }}</b></div>
+    <div class="stat"><span class="muted">Stocks checked</span><b>{{ data.summary.stocks_checked }}</b></div>
+    <div class="stat"><span class="muted">Latest session</span><b>{{ data.summary.latest_session }}</b></div>
+  </div>
+</div>
+<div class="card table-wrap">
+  <table>
+    <tr><th>Check / severity</th><th>Count</th></tr>
+    {% for k, v in data.summary.by_check | dictsort %}<tr><td>{{ k }}</td><td>{{ v }}</td></tr>{% endfor %}
+  </table>
+</div>
+<div class="card table-wrap">
+  <table>
+    <tr><th>Symbol</th><th>Date</th><th>Check</th><th>Severity</th><th>Detail</th></tr>
+    {% for i in data.issues %}
+    <tr><td>{{ i.symbol }}</td><td>{{ i.date or '' }}</td><td>{{ i.check_name }}</td>
+        <td class="{{ 'err' if i.severity == 'error' else '' }}">{{ i.severity }}</td><td>{{ i.detail }}</td></tr>
+    {% endfor %}
+  </table>
+</div>
+{% endblock %}

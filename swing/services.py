@@ -1,0 +1,131 @@
+"""Service functions shared by the CLI (``swing.main``) and the API (``swing.api``).
+
+Both entry points call these; neither contains business logic of its own.
+Every result dict carries the disclaimer.
+"""
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass, field
+from datetime import date, datetime
+from typing import Callable, Optional
+
+import pandas as pd
+
+from swing import DISCLAIMER
+from swing.common.config import Config, load_config
+from swing.common.timeutil import now_ist
+from swing.data.calendar import TradingCalendar
+from swing.data.nse_http import NSEHttp
+from swing.data.sources.base import DataSource
+from swing.data.store import Store
+from swing.data.universe import ChangeLogError, load_change_log, survivorship_status, universe_on
+from swing.data.update import UpdateOptions, Updater
+
+
+class NotReadyError(RuntimeError):
+    """Requested data has not been built yet (run update-data first)."""
+
+
+@dataclass
+class Context:
+    cfg: Config
+    store: Store
+    http: NSEHttp
+    stock_source: DataSource
+    index_source: DataSource
+    clock: Callable[[], datetime] = field(default=now_ist)
+
+
+def build_context(
+    cfg: Optional[Config] = None,
+    http: Optional[NSEHttp] = None,
+    stock_source: Optional[DataSource] = None,
+    index_source: Optional[DataSource] = None,
+    clock: Callable[[], datetime] = now_ist,
+) -> Context:
+    cfg = cfg or load_config()
+    store = Store(cfg)
+    http = http or NSEHttp(cfg)
+    if stock_source is None or index_source is None:
+        from swing.data.sources.yfinance_source import YFinanceSource
+
+        yf_src = YFinanceSource(cfg)
+        stock_source = stock_source or yf_src
+        index_source = index_source or yf_src
+    return Context(cfg, store, http, stock_source, index_source, clock)
+
+
+def _clean(obj):
+    """Make results JSON-safe: NaN/NaT -> None, numpy scalars -> Python."""
+    if isinstance(obj, dict):
+        return {k: _clean(v) for k, v in obj.items()}
+    if isinstance(obj, (list, tuple)):
+        return [_clean(v) for v in obj]
+    if hasattr(obj, "item") and not isinstance(obj, (str, bytes)):
+        obj = obj.item()
+    if isinstance(obj, float) and obj != obj:
+        return None
+    if obj is pd.NaT:
+        return None
+    return obj
+
+
+def _wrap(payload: dict) -> dict:
+    return _clean({"disclaimer": DISCLAIMER, **payload})
+
+
+# ---------------------------------------------------------------- Phase 1
+def update_data(ctx: Context, bhavcopy_full: bool = False, symbols: Optional[list[str]] = None) -> dict:
+    updater = Updater(ctx.cfg, ctx.store, ctx.http, ctx.stock_source, ctx.index_source, clock=ctx.clock)
+    return _wrap(updater.run(UpdateOptions(bhavcopy_full=bhavcopy_full, symbols=symbols)))
+
+
+def survivorship(ctx: Context) -> dict:
+    try:
+        log_df = load_change_log(ctx.cfg.path("paths.index_changes_csv"), list(ctx.cfg["universe"]["indices"]))
+    except ChangeLogError:
+        log_df = None
+    return survivorship_status(ctx.cfg, log_df)
+
+
+def get_universe(ctx: Context, on: Optional[date] = None) -> dict:
+    membership = ctx.store.query("SELECT * FROM universe_membership")
+    if membership.empty:
+        raise NotReadyError("universe not built yet: run `python -m swing.main update-data` first")
+    if on is None:
+        cal = TradingCalendar.from_store(ctx.store, ctx.cfg)
+        on = cal.latest_completed_session(ctx.clock())
+    meta = ctx.store.query("SELECT symbol, company_name, industry FROM symbols")
+    df = universe_on(membership, meta, on, ctx.cfg)
+    return _wrap({
+        "date": str(on),
+        "index": ctx.cfg["universe"]["base_index"],
+        "count": int(len(df)),
+        "by_cap_bucket": {k: int(v) for k, v in df["cap_bucket"].value_counts().items()},
+        "members": df.to_dict("records"),
+        "survivorship": survivorship(ctx),
+    })
+
+
+def get_quality(ctx: Context, max_issues: int = 500) -> dict:
+    runs = ctx.store.query(
+        "SELECT run_id, finished_at, status, summary_json FROM update_log WHERE kind='update' "
+        "ORDER BY finished_at DESC LIMIT 20")
+    for r in runs.itertuples(index=False):
+        summary = json.loads(r.summary_json)
+        q = summary.get("steps", {}).get("quality")
+        if q and q.get("status") == "ok":
+            issues = ctx.store.query(
+                "SELECT symbol, date, check_name, severity, detail FROM data_quality_issues WHERE run_id = ? "
+                "ORDER BY CASE severity WHEN 'error' THEN 0 WHEN 'warn' THEN 1 ELSE 2 END, symbol, date LIMIT ?",
+                (r.run_id, max_issues))
+            return _wrap({"run_id": r.run_id, "finished_at": r.finished_at, "summary": q["detail"],
+                          "issues": issues.to_dict("records"), "survivorship": survivorship(ctx)})
+    raise NotReadyError("no quality report yet: run `python -m swing.main update-data` first")
+
+
+def last_update(ctx: Context) -> Optional[dict]:
+    runs = ctx.store.query(
+        "SELECT summary_json FROM update_log WHERE kind='update' ORDER BY finished_at DESC LIMIT 1")
+    return None if runs.empty else json.loads(runs["summary_json"].iloc[0])

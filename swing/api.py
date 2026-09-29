@@ -1,0 +1,100 @@
+"""``/swing`` HTTP API (FastAPI sub-app).
+
+Mounted into the Streamlit server by ``swing/server.py`` so the UI and the API
+share one port; it can also run standalone (``uvicorn swing.api:app``).
+
+* JSON by default; ``?format=html`` returns a mobile-friendly HTML view.
+* Long-running work runs as a background job; ``GET /swing/jobs/{id}`` reports it.
+* Every response includes the disclaimer. No endpoint ever places an order.
+"""
+from __future__ import annotations
+
+import logging
+from datetime import date
+from pathlib import Path
+from typing import Callable, Optional
+
+from fastapi import FastAPI, HTTPException, Query, Request
+from fastapi.responses import HTMLResponse, JSONResponse
+from jinja2 import Environment, FileSystemLoader, select_autoescape
+
+from swing import DISCLAIMER, services
+from swing.common.logging_setup import setup_logging
+from swing.jobs import JobRunner
+
+log = logging.getLogger("swing.api")
+
+_TEMPLATES = Environment(
+    loader=FileSystemLoader(str(Path(__file__).parent / "reports" / "templates")),
+    autoescape=select_autoescape(["html"]),
+)
+
+
+def _render(request: Request, template: str, **ctx) -> HTMLResponse:
+    base = request.scope.get("root_path", "").rstrip("/")
+    return HTMLResponse(_TEMPLATES.get_template(template).render(disclaimer=DISCLAIMER, base=base, **ctx))
+
+
+def create_api(context_factory: Callable[[], services.Context] = services.build_context) -> FastAPI:
+    """Build the API. Tests pass a factory that returns a context with fake sources."""
+    ctx = context_factory()
+    setup_logging(ctx.cfg)
+    jobs = JobRunner(ctx.store, int(ctx.cfg["api"]["job_workers"]))
+    api = FastAPI(title="Stock Screener — Swing module", description=DISCLAIMER)
+    api.state.ctx = ctx
+    api.state.jobs = jobs
+
+    def not_ready(exc: services.NotReadyError) -> JSONResponse:
+        return JSONResponse(status_code=409, content={"disclaimer": DISCLAIMER, "error": str(exc)})
+
+    @api.get("/")
+    def index(request: Request, format: str = "html"):
+        last = services.last_update(ctx)
+        payload = {"disclaimer": DISCLAIMER, "last_update": last, "survivorship": services.survivorship(ctx)}
+        if format == "json":
+            return payload
+        return _render(request, "index.html", last=last, survivorship=payload["survivorship"])
+
+    @api.post("/update-data")
+    def update_data(bhavcopy_full: bool = False, symbols: Optional[str] = None):
+        syms = [s.strip().upper() for s in symbols.split(",")] if symbols else None
+        job_id = jobs.submit("update-data", lambda: services.update_data(ctx, bhavcopy_full, syms),
+                             {"bhavcopy_full": bhavcopy_full, "symbols": syms})
+        return JSONResponse(status_code=202, content={"disclaimer": DISCLAIMER, "job_id": job_id,
+                                                      "status_url": f"jobs/{job_id}"})
+
+    @api.get("/jobs/{job_id}")
+    def job_status(job_id: str):
+        job = jobs.get(job_id)
+        if job is None:
+            raise HTTPException(status_code=404, detail="unknown job id")
+        return {"disclaimer": DISCLAIMER, **job}
+
+    @api.get("/quality")
+    def quality(request: Request, format: str = "json"):
+        try:
+            data = services.get_quality(ctx)
+        except services.NotReadyError as exc:
+            return not_ready(exc)
+        if format == "html":
+            return _render(request, "quality.html", data=data)
+        return data
+
+    @api.get("/universe")
+    def universe(request: Request, date_: Optional[date] = Query(default=None, alias="date"), format: str = "json"):
+        try:
+            data = services.get_universe(ctx, date_)
+        except services.NotReadyError as exc:
+            return not_ready(exc)
+        if format == "html":
+            return _render(request, "universe.html", data=data)
+        return data
+
+    return api
+
+
+def __getattr__(name: str):
+    # ``uvicorn swing.api:app`` — build lazily so importing this module has no side effects
+    if name == "app":
+        return create_api()
+    raise AttributeError(name)

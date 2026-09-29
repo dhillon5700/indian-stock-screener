@@ -44,6 +44,14 @@ from swing.data.universe import (
 log = logging.getLogger("swing.data.update")
 
 
+def load_extra_symbol_changes(cfg: Config) -> pd.DataFrame:
+    """Renames missing from NSE's symbolchange.csv (hand-maintained, each with its NSE circular)."""
+    path = cfg.path("paths.symbol_changes_extra_csv")
+    df = pd.read_csv(path, dtype=str, comment="#").fillna("")
+    df["change_date"] = pd.to_datetime(df["change_date"], format="%Y-%m-%d").dt.date
+    return df[["company_name", "old_symbol", "new_symbol", "change_date"]]
+
+
 class UpdateLockedError(RuntimeError):
     """Another update is already running."""
 
@@ -136,6 +144,7 @@ class Updater:
         latest = cal.latest_completed_session(now)
         run.counts["latest_session"] = str(latest)
 
+        self._today = today
         current = self._step(run, "reference", lambda: self._update_reference(today)) or {}
         self._membership = None
         self._step(run, "universe", lambda: self._update_universe(current))
@@ -215,8 +224,13 @@ class Updater:
     def _update_reference(self, today: date) -> dict[str, list[str]]:
         current: dict[str, list[str]] = {}
         meta_rows = {}
+        prefixes = tuple(self.cfg["universe"]["placeholder_symbol_prefixes"])
         for index in self.cfg["universe"]["indices"]:
             df = nse_misc.fetch_constituents(self.cfg, self.http, index, today)
+            placeholders = df["symbol"].str.startswith(prefixes)
+            if placeholders.any():
+                log.info("%s: ignoring placeholder symbols %s", index, df.loc[placeholders, "symbol"].tolist())
+            df = df[~placeholders]
             current[index] = df["symbol"].tolist()
             for r in df.itertuples(index=False):
                 meta_rows[r.symbol] = {"symbol": r.symbol, "company_name": r.company_name,
@@ -231,6 +245,9 @@ class Updater:
                          "updated_at": datetime.now(IST).isoformat(timespec="seconds")})
         self.store.upsert("symbols", rows)
         changes = nse_misc.fetch_symbol_changes(self.cfg, self.http, today)
+        extra = load_extra_symbol_changes(self.cfg)
+        changes = pd.concat([changes, extra], ignore_index=True).drop_duplicates(
+            ["old_symbol", "new_symbol", "change_date"])
         self.store.replace_table("symbol_changes", changes[["old_symbol", "new_symbol", "change_date", "company_name"]]
                                  .to_dict("records"))
         return current
@@ -243,7 +260,7 @@ class Updater:
             raise SourceError("no current constituent lists available")
         change_log = load_change_log(self.cfg.path("paths.index_changes_csv"), list(self.cfg["universe"]["indices"]))
         canon = make_canonicalizer(self._symbol_changes())
-        membership = build_membership(current, change_log, self.window_start, canon)
+        membership = build_membership(current, change_log, self.window_start, canon, current_as_of=self._today)
         self.store.replace_table("universe_membership", membership.to_dict("records"))
         self._membership = membership
         return {"intervals": len(membership), "changes_applied": len(change_log),

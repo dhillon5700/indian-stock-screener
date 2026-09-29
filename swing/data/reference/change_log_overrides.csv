@@ -1,0 +1,28 @@
+# Manual corrections applied on top of the press-release extraction. Every row cites its source.
+# op: drop (remove matching rows) | redate (move matching rows to new_effective_date) | add (add a row)
+# '*' in effective_date / index_name / action / symbol matches anything (not allowed for op=add).
+op,effective_date,index_name,action,symbol,new_effective_date,reason
+drop,2020-03-27,*,*,*,,"ind_prs13052020: replacements effective 2020-03-27 announced 2020-02-18/03-12/03-19 declared null and void (Nifty 50 was rebalanced 2020-03-19 via ind_prs16032020)"
+add,2021-09-30,niftynext50,remove,ABBOTINDIA,,"ind_prs23082021 (image-only PDF, transcribed): Nifty Next 50 exclusion effective 2021-09-30"
+add,2021-09-30,niftynext50,remove,ALKEM,,"ind_prs23082021 (image-only PDF, transcribed): Nifty Next 50 exclusion effective 2021-09-30"
+add,2021-09-30,niftynext50,remove,MRF,,"ind_prs23082021 (image-only PDF, transcribed): Nifty Next 50 exclusion effective 2021-09-30"
+add,2021-09-30,niftynext50,remove,PETRONET,,"ind_prs23082021 (image-only PDF, transcribed): Nifty Next 50 exclusion effective 2021-09-30"
+add,2021-09-30,niftynext50,remove,UBL,,"ind_prs23082021 (image-only PDF, transcribed): Nifty Next 50 exclusion effective 2021-09-30"
+add,2021-09-30,niftynext50,add,BANKBARODA,,"ind_prs23082021 (image-only PDF, transcribed): Nifty Next 50 inclusion effective 2021-09-30"
+add,2021-09-30,niftynext50,add,CHOLAFIN,,"ind_prs23082021 (image-only PDF, transcribed): Nifty Next 50 inclusion effective 2021-09-30"
+add,2021-09-30,niftynext50,add,JINDALSTEL,,"ind_prs23082021 (image-only PDF, transcribed): Nifty Next 50 inclusion effective 2021-09-30"
+add,2021-09-30,niftynext50,add,PIIND,,"ind_prs23082021 (image-only PDF, transcribed): Nifty Next 50 inclusion effective 2021-09-30"
+add,2021-09-30,niftynext50,add,SAIL,,"ind_prs23082021 (image-only PDF, transcribed): Nifty Next 50 inclusion effective 2021-09-30"
+drop,2024-03-28,nifty500,add,IREDA,,"ind_prs19032024: IREDA inclusion revoked (impact cost)"
+drop,2024-03-28,niftymidcap150,add,IREDA,,"ind_prs19032024: IREDA inclusion revoked (impact cost)"
+drop,2024-03-28,nifty500,remove,VGUARD,,"ind_prs19032024: V-Guard exclusion revoked"
+drop,2024-03-28,niftysmallcap250,remove,VGUARD,,"ind_prs19032024: V-Guard exclusion revoked"
+add,2024-03-28,niftymidcap150,add,BSE,,"ind_prs19032024: BSE included in Nifty Midcap 150 in place of IREDA"
+add,2024-03-28,niftysmallcap250,remove,BSE,,"ind_prs19032024: BSE excluded from Nifty Smallcap 250 on inclusion in Midcap 150"
+drop,2024-09-30,nifty500,remove,IDEA,,"ind_prs25092024: Vodafone Idea exclusion revoked (impact cost recalculated)"
+drop,2024-09-30,niftymidcap150,remove,IDEA,,"ind_prs25092024: Vodafone Idea exclusion revoked"
+drop,2024-09-30,niftymidcap150,add,CENTRALBK,,"ind_prs25092024: Central Bank of India inclusion in Midcap 150 revoked"
+drop,2024-09-30,niftysmallcap250,remove,CENTRALBK,,"ind_prs25092024: Central Bank of India exclusion from Smallcap 250 revoked"
+add,2024-09-30,nifty500,remove,PRSMJOHNSN,,"ind_prs25092024: Prism Johnson excluded from Nifty 500 in place of Vodafone Idea"
+add,2024-09-30,niftysmallcap250,remove,PRSMJOHNSN,,"ind_prs25092024: Prism Johnson excluded from Nifty Smallcap 250"
+add,2024-08-30,nifty500,remove,TATAMTRDVR,,"ind_prs23082024_1: Tata Motors DVR shares excluded (capital reduction, record date 2024-09-01); listed as index names, not a table; no replacement"

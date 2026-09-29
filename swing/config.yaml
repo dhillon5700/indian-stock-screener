@@ -24,6 +24,7 @@ paths:                                   # relative to the Stock Screener repo r
   models_dir: swing/storage/models
   positions_file: swing/storage/positions.csv    # you maintain this (or via PUT /swing/positions)
   index_changes_csv: swing/data/reference/index_changes.csv
+  symbol_changes_extra_csv: swing/data/reference/symbol_changes_extra.csv
 
 logging:
   level: INFO
@@ -45,7 +46,8 @@ universe:
     - {index: niftysmallcap250, bucket: smallcap}
   outside_bucket_label: other     # Nifty 500 member in none of the above
   keep_series: [EQ, BE, BZ]
-  change_log_audited_from: null   # set (e.g. 2019-01-01) once index_changes.csv is filled and spot-checked;
+  placeholder_symbol_prefixes: [DUMMY]   # NSE demerger placeholders in constituent lists; not tradable
+  change_log_audited_from: 2019-01-01   # audited 2026-09-30 (see data/reference/README.md);
                                   # while null, every run prints the survivorship-bias warning
   unknown_sector_label: Unknown
 

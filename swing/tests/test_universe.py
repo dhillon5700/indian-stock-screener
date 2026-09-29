@@ -95,3 +95,21 @@ def test_survivorship_warning_until_audited(tmp_path):
     assert survivorship_status(cfg, None)["warning"]
     ok = cfg.with_overrides({"universe.change_log_audited_from": "2019-01-01"})
     assert survivorship_status(ok, None)["warning"] is None
+
+
+def test_batch_not_yet_in_current_list_is_applied_forward(tmp_path):
+    cfg, log = _log(tmp_path, [
+        "2026-09-30,nifty500,add,NEWBIE,",
+        "2026-09-30,nifty500,remove,LEAVER,",
+        "2026-03-31,nifty500,add,LEAVER,",
+    ])
+    canon = make_canonicalizer(None)
+    # list fetched just before the review took effect: still shows LEAVER, not NEWBIE
+    m = build_membership({"nifty500": ["AAA", "LEAVER"]}, log, WINDOW, canon, current_as_of=date(2026, 9, 30))
+    assert members_on(m, "nifty500", date(2026, 9, 29)) == {"AAA", "LEAVER"}
+    assert members_on(m, "nifty500", date(2026, 9, 30)) == {"AAA", "NEWBIE"}
+    assert "LEAVER" not in members_on(m, "nifty500", date(2026, 3, 30))
+    # a list fetched after the change gives the same answer
+    m2 = build_membership({"nifty500": ["AAA", "NEWBIE"]}, log, WINDOW, canon, current_as_of=date(2026, 10, 1))
+    for d in (date(2026, 3, 30), date(2026, 9, 29), date(2026, 9, 30)):
+        assert members_on(m, "nifty500", d) == members_on(m2, "nifty500", d)

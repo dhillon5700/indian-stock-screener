@@ -54,6 +54,9 @@ def load_change_log(path: Path, known_indices: list[str]) -> pd.DataFrame:
     bad_index = df[~df["index_name"].isin(known_indices)]
     if not bad_index.empty:
         raise ChangeLogError(f"{path.name}: unknown index names {bad_index['index_name'].unique().tolist()}")
+    blank = df[df["effective_date"].str.strip() == ""]
+    if not blank.empty:
+        raise ChangeLogError(f"{path.name}: {len(blank)} row(s) without effective_date, e.g. {blank.head(3).to_dict('records')}")
     try:
         df["effective_date"] = pd.to_datetime(df["effective_date"], format="%Y-%m-%d").dt.date
     except Exception as exc:
@@ -93,18 +96,65 @@ def make_canonicalizer(changes: pd.DataFrame) -> Callable[[str, date], str]:
 
 
 # ---------------------------------------------------------------- membership
+def _pending_batches(log_i: pd.DataFrame, members: set[str], as_of: date,
+                     canon: Callable[[str, date], str], index_name: str, errors: list[str]) -> set[date]:
+    """Effective dates of recent change batches that today's list does not reflect yet.
+
+    NSE updates a constituent file on (or after) the effective date, so a list fetched
+    around a review can still be the pre-change list. A recent batch is "pending" when
+    none of its adds and all of its removes are in the list; pending batches are applied
+    forward instead of being walked backwards.
+    """
+    pending: set[date] = set()
+    for eff in sorted(set(log_i["effective_date"]), reverse=True):
+        if eff < as_of - timedelta(days=_PENDING_LOOKBACK_DAYS):
+            break
+        g = log_i[log_i["effective_date"] == eff]
+        adds = {canon(s, eff) for s in g.loc[g["action"] == "add", "symbol"]}
+        removes = {canon(s, eff - timedelta(days=1)) for s in g.loc[g["action"] == "remove", "symbol"]}
+        applied = adds <= members and not (removes & members)
+        not_applied = not (adds & members) and removes <= members
+        if applied and not not_applied:
+            break
+        if not_applied and not applied:
+            pending.add(eff)
+            continue
+        if not applied:
+            errors.append(f"{index_name}: batch effective {eff} is only partly reflected in the current list")
+            break
+    return pending
+
+
+_PENDING_LOOKBACK_DAYS = 10
+
+
 def build_membership(
     current: dict[str, list[str]],
     change_log: pd.DataFrame,
     window_start: date,
     canon: Callable[[str, date], str],
+    current_as_of: Optional[date] = None,
 ) -> pd.DataFrame:
-    """Rebuild ``[start, end)`` membership intervals for each index."""
+    """Rebuild ``[start, end)`` membership intervals for each index.
+
+    ``current_as_of`` is the date the constituent lists were fetched; recent batches the
+    lists do not reflect yet are applied forward (see ``_pending_batches``).
+    """
     rows: list[dict] = []
     errors: list[str] = []
     for index_name, members in current.items():
         open_end: dict[str, Optional[date]] = {canon(s, date.max - timedelta(days=1)): None for s in members}
         log_i = change_log[change_log["index_name"] == index_name]
+        if current_as_of is not None and not log_i.empty:
+            pending = _pending_batches(log_i, set(open_end), current_as_of, canon, index_name, errors)
+            for eff in sorted(pending):
+                g = log_i[log_i["effective_date"] == eff]
+                for sym in g.loc[g["action"] == "remove", "symbol"]:
+                    open_end[canon(sym, eff - timedelta(days=1))] = eff
+                for sym in g.loc[g["action"] == "add", "symbol"]:
+                    rows.append({"index_name": index_name, "symbol": canon(sym, eff), "start_date": eff,
+                                 "end_date": None, "start_before_window": 0})
+            log_i = log_i[~log_i["effective_date"].isin(pending)]
         # newest first; on the same day process removes before adds (walking backwards)
         log_i = log_i.assign(_o=log_i["action"].map({"remove": 0, "add": 1}))
         log_i = log_i.sort_values(["effective_date", "_o"], ascending=[False, True])

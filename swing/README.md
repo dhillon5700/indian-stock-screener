@@ -100,7 +100,12 @@ Demergers, such as Tata Motors on 2025-10-14, are neither splits nor bonuses. Th
 
 ### Survivorship bias
 
-Point-in-time membership is rebuilt from `data/reference/index_changes.csv` by walking backwards from today's constituent lists. See `data/reference/README.md` for how that file is sourced. Until `universe.change_log_audited_from` is set, every run prints a survivorship-bias warning.
+Point-in-time membership is rebuilt from `data/reference/index_changes.csv` by walking backwards from today's constituent lists. The file holds 2,685 changes extracted from 1,021 NSE Indices press releases, and it is **audited back to 2019-01-01**:
+
+- All five indices have exactly the right size on every trading day.
+- 25 of 25 archived constituent lists match the reconstruction.
+
+See `data/reference/README.md` for how the file was sourced and checked. The price universe is every stock that was in the Nifty 500 at any point since 2019: 829 stocks, 329 of them no longer members. If `universe.change_log_audited_from` is unset or later than `history.start_date`, every run prints a survivorship-bias warning.
 
 ### Look-ahead guards in this phase
 

@@ -497,3 +497,19 @@ experiments:
       momentum_top50: {momentum_rank_max: 50}
       combo_trail:    {exit: atr_trail, time_stop_sessions: 60, min_turnover_cr: 25, momentum_rank_max: 50}
       combo_wide:     {atr_stop_multiple: 3.0, target_r: 3.0, time_stop_sessions: 40, min_turnover_cr: 25, momentum_rank_max: 50}
+  momentum_drawdown_v1:
+    # pre-registered 2026-09-30 before running; momentum variants = momentum settings plus overrides
+    selection:  {start: 2020-01-01, end: 2024-12-31}
+    validation: {start: 2025-01-01, end: 2026-03-31}
+    holdout:    {start: 2026-04-01, end: null}
+    decision_rule: >-
+      Among variants whose post-tax max drawdown on `selection` is smaller than plain momentum's, pick the one
+      with the highest post-tax Sharpe on `selection`. Accept it only if on `validation` it has a higher
+      post-tax Sharpe AND a smaller max drawdown than plain momentum. (Plain momentum's holdout result was
+      already seen in the Phase 5 report; the holdout is evaluated once more only for an accepted variant.)
+    variants:
+      regime_cash:  {regime_mode: cash}
+      regime_half:  {regime_mode: half}
+      abs_momentum: {abs_momentum: true}
+      lowvol_blend: {lowvol_weight: 0.3}
+      combo:        {regime_mode: half, abs_momentum: true}

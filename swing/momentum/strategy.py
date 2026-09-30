@@ -33,8 +33,12 @@ from swing.common.config import Config
 
 
 def momentum_scores(closes: pd.DataFrame, turnover: pd.DataFrame, members: set[str], asof: pd.Timestamp,
-                    cfg: Config) -> pd.DataFrame:
-    """Scores for ``members`` using data up to and including ``asof``. Higher = stronger."""
+                    cfg: Config, lowvol_weight: float = 0.0) -> pd.DataFrame:
+    """Scores for ``members`` using data up to and including ``asof``. Higher = stronger.
+
+    ``lowvol_weight`` > 0 blends in a low-volatility z-score: (1 - w) x momentum + w x (-z(vol)).
+    Output also carries each lookback's raw return (``ret_m<k>``) for absolute-momentum filters.
+    """
     m = cfg["momentum"]
     skip = int(m["skip_recent_months"]) * 21
     vol_n = int(m["volatility_sessions"])
@@ -48,18 +52,25 @@ def momentum_scores(closes: pd.DataFrame, turnover: pd.DataFrame, members: set[s
     valid &= tv >= float(m["min_avg_turnover_cr"])
     vol = hist.pct_change(fill_method=None).iloc[-vol_n:].std() * np.sqrt(252)
     end = hist.iloc[-1 - skip]
-    parts = []
+    parts, rets = [], {}
     for k in m["lookback_months"]:
         n = int(k) * 21
         ret = end / hist.iloc[-1 - skip - n] - 1
+        rets[f"ret_m{int(k)}"] = ret
         s = ret / vol
         s = s[valid & s.notna() & np.isfinite(s)]
         sd = s.std(ddof=0)
         z = (s - s.mean()) / sd if sd > 0 else s * 0.0          # a single stock (or no spread) scores 0
         parts.append(float(m["lookback_weights"][f"m{int(k)}"]) * z)
     score = sum(parts).dropna() if parts else pd.Series(dtype=float)
+    if lowvol_weight and len(score):
+        v = vol.reindex(score.index)
+        vz = (v - v.mean()) / v.std(ddof=0) if v.std(ddof=0) > 0 else v * 0.0
+        score = (1 - lowvol_weight) * score + lowvol_weight * (-vz)
     out = score.sort_values(ascending=False).to_frame("score")
     out["rank"] = np.arange(1, len(out) + 1)
+    for k, r in rets.items():
+        out[k] = r.reindex(out.index)
     return out.reset_index(names="symbol")
 
 
@@ -74,7 +85,7 @@ class Holding:
 class MomentumBacktest:
     def __init__(self, data: BacktestData, closes: pd.DataFrame, opens: pd.DataFrame, turnover: pd.DataFrame,
                  membership: pd.DataFrame, cfg: Config, apply_tax: bool, start: Optional[date] = None,
-                 end: Optional[date] = None) -> None:
+                 end: Optional[date] = None, overrides: Optional[dict] = None) -> None:
         self.d, self.cfg, self.apply_tax = data, cfg, apply_tax
         self.closes, self.opens, self.turnover = closes, opens, turnover
         self.mem = membership
@@ -90,6 +101,14 @@ class MomentumBacktest:
         self.stcg, self.ltcg = float(t["stcg_rate"]), float(t["ltcg_rate"])
         self.lt_exempt, self.lt_days = float(t["ltcg_exemption_per_fy"]), int(t["ltcg_holding_days"])
         self.capital = float(cfg["portfolio"]["initial_capital"])
+        ov = overrides or {}
+        self.regime_mode = ov.get("regime_mode", "none")            # none | cash | half
+        self.abs_momentum = bool(ov.get("abs_momentum", False))
+        self.lowvol_weight = float(ov.get("lowvol_weight", 0.0))
+        if "exit_rank_below" in ov:
+            self.exit_rank = int(ov["exit_rank_below"])
+        reg = data.regime.set_index("date")
+        self._below200 = (reg["close"] < reg[f"sma{int(cfg['regime']['no_new_longs_below_sma'])}"])
 
     def _members(self, d: pd.Timestamp) -> set[str]:
         m = self.mem
@@ -150,15 +169,23 @@ class MomentumBacktest:
         """Rank with data up to ``asof`` (previous close); trade at ``day``'s open."""
         t = pd.Timestamp(day)
         members = self._members(asof)
-        sc = momentum_scores(self.closes, self.turnover, members, asof, self.cfg)
+        sc = momentum_scores(self.closes, self.turnover, members, asof, self.cfg, self.lowvol_weight)
         ranks = dict(zip(sc["symbol"], sc["rank"]))
         rank_log.append({"date": day, "ranked": len(sc)})
+        risk_off = self.regime_mode != "none" and bool(self._below200.get(asof, False))
+        n_target = 0 if (risk_off and self.regime_mode == "cash") else (
+            self.n // 2 if (risk_off and self.regime_mode == "half") else self.n)
         for sym in list(self.hold):
             left = self.exit_on_removal and sym not in members
             weak = ranks.get(sym) is None or ranks[sym] > self.exit_rank
             px = self._open(t, sym)
             if (left or weak) and pd.notna(px):
                 self._sell(sym, self.hold[sym].qty, px, day, "left_index" if left else "rank_below_exit", dp)
+        if len(self.hold) > n_target:                                   # risk-off: keep only the best-ranked
+            for sym in sorted(self.hold, key=lambda s: ranks.get(s, 10 ** 9))[n_target:]:
+                px = self._open(t, sym)
+                if pd.notna(px):
+                    self._sell(sym, self.hold[sym].qty, px, day, "regime_reduce", dp)
         equity = self.cash + sum(h.qty * self.closes.at[asof, s] for s, h in self.hold.items()
                                  if pd.notna(self.closes.at[asof, s]))
         target_val = equity / self.n
@@ -167,10 +194,14 @@ class MomentumBacktest:
                 px = self._open(t, sym)
                 if pd.notna(px) and h.qty * px > target_val * 1.2:
                     self._sell(sym, int((h.qty * px - target_val) // px), px, day, "trim", dp)
-        for sym in sc["symbol"]:
-            if len(self.hold) >= self.n:
+        long_k = f"ret_m{int(max(self.cfg['momentum']['lookback_months']))}"
+        for r in sc.itertuples(index=False):
+            sym = r.symbol
+            if len(self.hold) >= n_target:
                 break
             if sym in self.hold or day in self.d.events.get(sym, ()):
+                continue
+            if self.abs_momentum and not (getattr(r, long_k) > 0):
                 continue
             px = self._open(t, sym)
             if pd.notna(px):

@@ -311,6 +311,23 @@ The plan was pre-registered in `ml.walk_forward` and `ml.decision_rule` and comm
 - **Holdout (2026-04 onward), evaluated once:** AUC 0.490. Nifty stayed below its 200-day average for the whole period, so the regime filter blocked every swing trade in both swing portfolios. Momentum made 29.4% annualised.
 - **Registry:** the final model is registered as `v1_20260930` with status `candidate`, not champion, because of the verdict. `train` refuses to run again once the holdout has been used, unless `--force-holdout` is given.
 
+## Pre-registered momentum experiment `momentum_drawdown_v1`
+
+The variants and rule are in `config.yaml` under `experiments` and were committed (c0b2679) before the run. Figures are post-tax.
+
+| Variant | 2020–24 CAGR | Sharpe | Max DD | 2025-01..2026-03 CAGR | Max DD |
+|---|---:|---:|---:|---:|---:|
+| plain momentum | 32.6% | 1.05 | −32.7% | −20.4% | −26.5% |
+| regime_half: hold 12, not 25, when Nifty is below its SMA200 | 31.5% | **1.13** | **−23.2%** | −10.7% | −15.2% |
+| regime_cash: hold nothing when Nifty is below its SMA200 | 25.3% | 0.92 | −33.0% | not selected | |
+| abs_momentum: only buy stocks with a positive 12-month return | 31.9% | 1.02 | −32.7% | not selected | |
+| lowvol_blend: 30% low-volatility z-score | 29.9% | 1.06 | −30.3% | not selected | |
+| combo: regime_half + abs_momentum | 31.5% | 1.13 | −23.2% | **−10.7%** | **−15.2%** |
+
+**Verdict: accepted.** The rule chose `combo`, which on validation had a better Sharpe and a smaller drawdown than plain momentum. Its trades were identical to `regime_half`, because the absolute-momentum filter never changed a trade (top-ranked stocks already have positive returns). So the accepted change is **half-invested when Nifty is below its 200-day average**.
+
+**Holdout (2026-04 onward, evaluated once):** the variant made +13.9% annualised against plain momentum's +29.4%, with a max drawdown of −3.4% against −5.5%. Nifty was below its SMA200 for the whole period while momentum stocks rallied, so the protection cost return. It trades lower drawdowns for lower returns in that kind of market. It is not the default; that choice is for Phase 6.
+
 ## Storage layout (git-ignored)
 
 ```

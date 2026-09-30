@@ -113,3 +113,41 @@ def test_daily_ranks_match_point_in_time_scores(cfg):
         sc = momentum_scores(c, tv, mem, asof, cfg).set_index("symbol")["rank"]
         got = ranks.loc[asof].dropna()
         assert dict(got.astype(int)) == dict(sc.astype(int)), asof
+
+
+def _risk_off_data(below: bool):
+    n = len(DAYS)
+    rng = np.random.default_rng(7)
+    drift = {f"S{i}": np.full(n, 0.0005 * (8 - i)) for i in range(8)}
+    c = pd.DataFrame({s: 100 * np.exp(np.cumsum(v + rng.normal(0, 0.01, n))) for s, v in drift.items()}, index=DAYS)
+    d, c, o, tv, mem = _data(c)
+    d.regime["sma200"] = 110.0 if below else 90.0                      # Nifty (100) below / above its SMA200
+    return d, c, o, tv, mem
+
+
+@pytest.mark.parametrize("mode,expected", [("none", 4), ("half", 2), ("cash", 0)])
+def test_regime_modes(cfg, mode, expected):
+    cfg4 = cfg.with_overrides({"momentum.hold_top_n": 4, "momentum.exit_rank_below": 8})
+    r = MomentumBacktest(*_risk_off_data(True), cfg4, apply_tax=False, overrides={"regime_mode": mode}).run()
+    assert r["equity"]["positions"].iloc[-2] == expected
+    on = MomentumBacktest(*_risk_off_data(False), cfg4, apply_tax=False, overrides={"regime_mode": mode}).run()
+    assert on["equity"]["positions"].iloc[-2] == 4                        # risk-on: fully invested
+
+
+def test_absolute_momentum_blocks_negative_trend_buys(cfg):
+    c = paths({"UP": 0.002, "DOWN1": -0.002, "DOWN2": -0.003}, seed=2)
+    r = MomentumBacktest(*_data(c), cfg, apply_tax=False, overrides={"abs_momentum": True}).run()
+    assert set(r["trades"]["symbol"]) == {"UP"}
+
+
+def test_lowvol_blend_reorders(cfg):
+    rng = np.random.default_rng(5)
+    base = np.cumsum(np.full(len(DAYS), 0.0012))
+    c = pd.DataFrame({"SMOOTH": 100 * np.exp(base + rng.normal(0, 0.005, len(DAYS)).cumsum() * 0.1),
+                      "WILD": 100 * np.exp(base * 1.3 + rng.normal(0, 0.03, len(DAYS)).cumsum() * 0.2)}, index=DAYS)
+    tv = pd.DataFrame(50.0, index=c.index, columns=c.columns)
+    asof = c.index[500]
+    pure = momentum_scores(c, tv, {"SMOOTH", "WILD"}, asof, cfg)
+    blend = momentum_scores(c, tv, {"SMOOTH", "WILD"}, asof, cfg, lowvol_weight=1.0)
+    assert blend["symbol"].iloc[0] == "SMOOTH"
+    assert "ret_m12" in pure.columns

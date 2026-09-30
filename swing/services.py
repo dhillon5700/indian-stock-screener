@@ -205,8 +205,10 @@ def momentum(ctx: Context, run: bool = False, start: Optional[date] = None, end:
 
 def experiment(ctx: Context, name: str) -> dict:
     """Run a pre-registered experiment from ``experiments.<name>`` in config.yaml."""
-    from swing.backtest.experiments import run_experiment
+    from swing.backtest.experiments import run_experiment, run_momentum_experiment
 
+    if name.startswith("momentum"):
+        return _wrap(run_momentum_experiment(ctx.store, ctx.cfg, name))
     return _wrap(run_experiment(ctx.store, ctx.cfg, name))
 
 

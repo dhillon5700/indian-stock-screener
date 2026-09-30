@@ -462,3 +462,24 @@ api:
   prefix: /swing
   job_workers: 1                  # heavy jobs run one at a time
   job_retention_days: 30
+
+# ------------------------------------------------ pre-registered swing experiment (2026-09-30)
+# Fixed BEFORE running (committed first). Choose on `selection`, confirm on `validation`;
+# `holdout` stays untouched for Phase 5. Each variant = the headline backtest settings plus overrides.
+experiments:
+  swing_cost_aware_v1:
+    selection:  {start: 2020-01-01, end: 2024-12-31}
+    validation: {start: 2025-01-01, end: 2026-03-31}
+    holdout:    {start: 2026-04-01, end: null}
+    decision_rule: >-
+      Pick the variant with the highest post-tax CAGR on `selection` among those whose post-tax Sharpe
+      beats the baseline's there. Accept it only if on `validation` it beats both the baseline and Nifty 50
+      buy-and-hold (post-tax CAGR). Otherwise report that no swing variant qualified.
+    baseline: {exit: fixed_2r, stop_method: atr, regime_filter: true}
+    variants:
+      long_hold:      {exit: atr_trail, time_stop_sessions: 60}
+      wide_3r:        {atr_stop_multiple: 3.0, target_r: 3.0, time_stop_sessions: 40}
+      liquid_25cr:    {min_turnover_cr: 25}
+      momentum_top50: {momentum_rank_max: 50}
+      combo_trail:    {exit: atr_trail, time_stop_sessions: 60, min_turnover_cr: 25, momentum_rank_max: 50}
+      combo_wide:     {atr_stop_multiple: 3.0, target_r: 3.0, time_stop_sessions: 40, min_turnover_cr: 25, momentum_rank_max: 50}

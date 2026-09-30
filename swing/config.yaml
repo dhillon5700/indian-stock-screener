@@ -411,6 +411,20 @@ ml:
   reports:
     calibration_buckets: 10
     shap_sample_size: 2000
+  # ---- pre-registered Phase 5 plan (committed before any model was trained, 2026-09-30) ----
+  walk_forward:
+    first_train_start: 2020-01-01
+    test_folds: [2022, 2023, 2024, 2025, 2026]   # calendar years; 2026 fold ends where the holdout starts
+    holdout_start: 2026-04-01                     # final 6 months: evaluated ONCE, at the very end
+    calibration_frac: 0.2                         # last 20% of each training window calibrates probabilities
+  missing_results_sessions: 60                    # days-to-results when no meeting is announced yet
+  decision_rule: >-
+    Out-of-sample window = the five test folds (2022-01-01 .. 2026-03-31). ML is accepted only if, on that
+    window, (1) LightGBM beats logistic regression on pooled AUC, (2) the calibrated probabilities are within
+    5 points of the realised hit rate in every bucket holding >= 200 signals, and (3) the rules+ML portfolio
+    (headline exit rules, ranking by expected value, config selection thresholds) beats the rules-only
+    portfolio on post-tax CAGR AND Sharpe over the same window. Otherwise we report that ML does not beat
+    rules-only after costs. The holdout is then evaluated once for whichever setting is reported.
 
 # ---------------------------------------------------- Phase 6: daily pipeline
 pipeline:

@@ -13,7 +13,7 @@ from datetime import date
 from swing import DISCLAIMER
 
 _LATER = {
-    "scan": 2, "backtest": 3, "momentum": 4, "train": 5, "evaluate": 5,
+    "backtest": 3, "momentum": 4, "train": 5, "evaluate": 5,
     "daily": 6, "analyze": 6, "paper": 7,
 }
 
@@ -51,6 +51,9 @@ def main(argv: list[str] | None = None) -> int:
     un = sub.add_parser("universe", help="point-in-time Nifty 500")
     un.add_argument("--date", type=date.fromisoformat)
     sub.add_parser("quality", help="latest data quality report")
+    sc = sub.add_parser("scan", help="setups on a date (default: latest session)")
+    sc.add_argument("--date", type=date.fromisoformat)
+    sc.add_argument("--symbols", help="comma-separated symbols")
     sv = sub.add_parser("serve", help="Stock Screener UI + /swing API on one port")
     sv.add_argument("--port", type=int, default=8501)
     sv.add_argument("--host", default="127.0.0.1")
@@ -89,6 +92,21 @@ def main(argv: list[str] | None = None) -> int:
                     print(f"  {m['symbol']:<14} {m['cap_bucket']:<9} {m['sector']}")
                 if out["count"] > 20:
                     print(f"  ... {out['count'] - 20} more (use --json)")
+            return 0
+        if args.command == "scan":
+            syms = [s.strip().upper() for s in args.symbols.split(",")] if args.symbols else None
+            out = services.scan(ctx, args.date, syms)
+            _print(out, args.json)
+            if not args.json:
+                s = out["summary"]
+                print(f"scan {out['scan_date']}: {s['members']} members, {s['trend_pass']} pass the trend filter, "
+                      f"{s['signals']} setup(s) {s['by_setup']}")
+                if s["no_bar_on_date"]:
+                    print(f"  no bar on this date for {len(s['no_bar_on_date'])} member(s): {s['no_bar_on_date'][:10]}")
+                print(f"  {'symbol':<12}{'setup':<12}{'close':>10}{'stop':>10}{'target':>10}{'risk':>7}{'RS':>6}  sector / notes")
+                for r in out["signals"]:
+                    print(f"  {r['symbol']:<12}{r['setup']:<12}{r['close']:>10.2f}{r['stop']:>10.2f}{r['target']:>10.2f}"
+                          f"{r['risk_pct']:>7.1%}{r['rs_rank']:>6.0f}  {r['sector']}  {r['notes']}")
             return 0
         if args.command == "quality":
             out = services.get_quality(ctx)

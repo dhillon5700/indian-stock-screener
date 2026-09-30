@@ -129,3 +129,36 @@ def last_update(ctx: Context) -> Optional[dict]:
     runs = ctx.store.query(
         "SELECT summary_json FROM update_log WHERE kind='update' ORDER BY finished_at DESC LIMIT 1")
     return None if runs.empty else json.loads(runs["summary_json"].iloc[0])
+
+
+# ---------------------------------------------------------------- Phase 2
+SCAN_COLUMNS = ["symbol", "company_name", "setup", "close", "level", "entry_ref", "stop", "stop_atr",
+                "stop_structure", "target", "risk_pct", "reward_pct", "risk_ok", "atr", "rsi", "volume_ratio",
+                "rs_rank", "avg_turnover_cr", "pct_from_high52", "cap_bucket", "sector",
+                "sessions_to_results", "fno_ban", "notes", "features"]
+
+
+def scan(ctx: Context, on: Optional[date] = None, symbols: Optional[list[str]] = None) -> dict:
+    """Setups on ``on`` (default: latest completed session) across the point-in-time universe."""
+    from swing.scanner.scan import scan_date
+
+    membership = ctx.store.query("SELECT * FROM universe_membership")
+    if membership.empty:
+        raise NotReadyError("universe not built yet: run `python -m swing.main update-data` first")
+    bench = ctx.store.read_index(ctx.cfg["indicators"]["rs_benchmark"])
+    if bench is None or bench.empty:
+        raise NotReadyError("benchmark index missing: run update-data first")
+    cal = TradingCalendar.from_store(ctx.store, ctx.cfg)
+    requested = on
+    if on is None:
+        on = cal.latest_completed_session(ctx.clock())
+    elif not cal.is_trading_day(on):
+        on = cal.previous_session(on)
+    meta = ctx.store.query("SELECT symbol, company_name, industry FROM symbols")
+    res = scan_date(ctx.store, ctx.cfg, on, membership, meta, bench, cal, symbols)
+    sig = res["signals"]
+    rows = sig[[c for c in SCAN_COLUMNS if c in sig.columns]].to_dict("records") if not sig.empty else []
+    return _wrap({"requested_date": str(requested) if requested else None, "scan_date": str(on),
+                  "summary": res["summary"], "signals": rows, "survivorship": survivorship(ctx),
+                  "note": "Entry reference = signal-day close; the backtest enters at the next open. "
+                          "Setups only: probabilities arrive with the Phase 5 model."})

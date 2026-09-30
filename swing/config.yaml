@@ -183,8 +183,11 @@ indicators:
   high_low_sessions: 252          # 52 weeks
   rs_lookback_sessions: {m3: 63, m6: 126}
   rs_benchmark: nifty50
+  rs_rank_weights: {m3: 0.5, m6: 0.5}   # RS score = weighted relative returns; ranked 0-100 across that day's universe
   range_contraction: {short_sessions: 10, long_sessions: 50}
   swing_low_lookback_sessions: 10
+  history_sessions_for_scan: 400        # sessions loaded per stock for a single-date scan (>= 252 + cup length)
+  # volume ratio = today's volume / average of the PRIOR avg_volume_sessions (today excluded)
 
 trend_filter:
   enabled: true

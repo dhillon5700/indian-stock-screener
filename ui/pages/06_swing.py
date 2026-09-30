@@ -35,10 +35,11 @@ if surv["warning"]:
 # Links work when the app is started with `python -m swing.main serve` (UI + /swing on one port).
 st.markdown(
     "**Views:** "
+    "[Today's setups](/swing/scan?format=html) · "
     "[Data quality](/swing/quality?format=html) · "
     "[Universe](/swing/universe?format=html) · "
     "[Module home](/swing/) · "
-    "Shortlist, regime & dashboard arrive in Phases 6–7"
+    "Shortlist, regime & dashboard arrive in Phases 6-7"
 )
 st.caption("Links need the combined server: `python -m swing.main serve`. "
            "With plain `streamlit run ui/app.py` the summaries below still work.")

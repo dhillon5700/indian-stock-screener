@@ -7,7 +7,7 @@ This module lives inside Stock Screener. All of its code is in `swing/` and its 
 | Phase | Status |
 |---|---|
 | 1. Data layer | built |
-| 2. Indicators and setup scanner | not started |
+| 2. Indicators and setup scanner | built |
 | 3. Rule-based backtest | not started |
 | 4. Momentum benchmark | not started |
 | 5. ML layer | not started |
@@ -32,6 +32,7 @@ python -m swing.main update-data       # incremental update (first run is a full
 python -m swing.main update-data --bhavcopy-full   # one-off NSE archive backfill (see below)
 python -m swing.main universe --date 2023-06-30
 python -m swing.main quality
+python -m swing.main scan [--date 2024-03-15]      # setups on a date (default: latest session)
 ```
 
 `serve` uses Streamlit's ASGI `App` to mount the API at `/swing` next to the unchanged `ui/app.py`. `App` is experimental in Streamlit. If a future release drops it, run the two servers separately: `streamlit run ui/app.py` and `uvicorn swing.api:app --port 8502`.
@@ -46,6 +47,7 @@ All endpoints return JSON. Add `?format=html` to get a mobile-friendly page. Eve
 | GET | `/swing/jobs/{id}` | Status of a job, with its result |
 | GET | `/swing/quality` | Latest data-quality report |
 | GET | `/swing/universe?date=YYYY-MM-DD` | Point-in-time Nifty 500, with cap bucket and sector |
+| GET | `/swing/scan?date=YYYY-MM-DD` | Setups that pass the trend filter on that date, with stops, targets, RS rank and event notes |
 | GET | `/swing/` | Module home |
 
 The Streamlit sidebar has a new **Swing** page (`ui/pages/06_swing.py`).
@@ -134,6 +136,52 @@ See `data/reference/README.md` for how the file was sourced and checked. The pri
 - Membership intervals are `[start, end)` and use effective dates, not announcement dates.
 - Results dates carry the time NSE broadcast the announcement.
 - Everything here is stored as of its own date. The feature-level no-look-ahead tests come in Phase 2 and Phase 5.
+
+## Indicators and scanner (Phase 2)
+
+### Indicators (`features/indicators.py`)
+
+- **Averages and oscillators:** EMA 20/50, SMA 50/150/200, RSI(14) and ATR(14), using Wilder smoothing.
+- **Volume and turnover:** the 20-day average of volume and of turnover in ₹ crore. The **volume ratio** is today's volume divided by the average of the *prior* 20 sessions, so a surge day does not inflate its own baseline.
+- **Range:** 52-week high and low (252 sessions), where in the day's range the close sits, and 10- and 50-day range contraction.
+- **Relative strength vs Nifty 50** over 3 and 6 months: `(1 + r_stock) / (1 + r_nifty) − 1`. The RS score blends the two (`rs_rank_weights`). The RS rank is its percentile, 0–100, across that day's universe.
+
+Every value at day *t* uses only rows up to *t*. Tests recompute everything on data cut off at *t* and require identical results.
+
+### Trend filter (`scanner/trend.py`)
+
+A stock passes when all of these hold:
+
+- SMA50 > SMA150 > SMA200;
+- SMA200 is above its level 20 sessions earlier;
+- the close is within 25% of the 52-week high and at least 25% above the 52-week low;
+- average turnover is at least ₹10 crore;
+- the **raw** (as-traded) close is at least ₹50.
+
+Missing history fails a rule, so nothing passes before SMA200 exists. That makes 2020 the first year with signals.
+
+### Setups (`scanner/setups.py`): how the rules were interpreted
+
+| Setup | Signal on day *t* | Structure stop |
+|---|---|---|
+| Breakout | Close above the prior 20-day high (today excluded); volume ratio ≥ 1.5; close in the top 40% of the day's range; close no more than 5% above the level | 10-day swing low |
+| Pullback | In the last 3 sessions (today included), a low within 1% of EMA20 or EMA50, with no close more than 3% below that EMA; today is a bullish candle (close > open) closing above the prior day's high; RSI between 40 and 65 | Lowest low of those 3 sessions |
+| Cup and handle | Left rim is a local high (±5 sessions). The cup lasts 6–26 weeks and is 12–35% deep, with its bottom in the middle 50% of the cup. The right rim is within 5% of the left, and no high inside the cup exceeds the rims. The handle lasts 1–5 weeks, is at most 12% deep, sits in the upper half of the cup, and has lower average volume than the cup's right side. Signal when the close breaks above the handle high (the right rim) on volume ≥ 1.3× | Handle low |
+| Tight base / VCP | The base is measured through *t−1*, so the trigger day cannot widen it. The 10-day range is under 50% of the 50-day range and under 8%; the prior close is within 10% of the 52-week high; 10-day average volume is under 0.8× the 50-day average. Trigger: close above the prior 10-day high | 10-day base low |
+| 52-week-high breakout (off by default) | Close above the prior 252-day high on volume ≥ 1.5× | 10-day swing low |
+
+### Scan output (`scanner/scan.py`)
+
+The scan covers the **point-in-time** members on the scan date. Each stock's data is cut off at that date before anything is computed.
+
+- **Entry reference:** the signal-day close. The Phase 3 backtest enters at the next open.
+- **Stops:** the ATR stop is entry − 2 × ATR, and the structure stop is the structure level less 0.5%. The default is the ATR stop.
+- **Target** = entry + 2R.
+- **`risk_ok`** flags stops closer than 1% or wider than 10%.
+- **Notes:** sessions to the next results meeting, counting only meetings announced by the scan date, and F&O ban on the scan date.
+- **Speed:** a single-date scan of 500 stocks takes about 25 s. Full history for all 829 stocks takes about 2 minutes.
+
+**Census 2020–2026** (trend-passing signals on days the stock was an index member): 39,207 signals, about 20 a day. Pullbacks 26,229, breakouts 7,768, VCP 2,837, cup and handle 373. Pullbacks dominate because the rule is loose in a steady uptrend. Phase 5's model is what ranks them.
 
 ## Storage layout (git-ignored)
 

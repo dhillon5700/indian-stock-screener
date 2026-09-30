@@ -1,0 +1,34 @@
+{% extends "base.html" %}
+{% block title %}Scan{% endblock %}
+{% block heading %}Setups on {{ data.scan_date }}{% endblock %}
+{% block content %}
+{% if data.survivorship.warning %}<div class="card warn"><b>Survivorship bias:</b> {{ data.survivorship.warning }}</div>{% endif %}
+<form class="card" method="get">
+  <input type="hidden" name="format" value="html">
+  <label>Date <input type="date" name="date" value="{{ data.scan_date }}"></label>
+  <button type="submit">Scan</button>
+</form>
+<div class="card">
+  <div class="grid">
+    <div class="stat"><span class="muted">Members</span><b>{{ data.summary.members }}</b></div>
+    <div class="stat"><span class="muted">Pass trend filter</span><b>{{ data.summary.trend_pass }}</b></div>
+    <div class="stat"><span class="muted">Setups</span><b>{{ data.summary.signals }}</b></div>
+    {% for k, v in data.summary.by_setup | dictsort %}<div class="stat"><span class="muted">{{ k }}</span><b>{{ v }}</b></div>{% endfor %}
+  </div>
+  <p class="muted" style="margin-bottom:0">{{ data.note }}</p>
+</div>
+<div class="card table-wrap">
+  <table>
+    <tr><th>Symbol</th><th>Setup</th><th>Close</th><th>Stop</th><th>Target</th><th>Risk</th><th>RS rank</th><th>Sector</th><th>Notes</th><th>Chart</th></tr>
+    {% for s in data.signals %}
+    <tr><td>{{ s.symbol }}</td><td>{{ s.setup }}</td><td>{{ "%.2f"|format(s.close) }}</td>
+        <td>{{ "%.2f"|format(s.stop) }}</td><td>{{ "%.2f"|format(s.target) }}</td>
+        <td>{{ "%.1f%%"|format(100 * s.risk_pct) }}</td><td>{{ "%.0f"|format(s.rs_rank) }}</td>
+        <td>{{ s.sector }}</td><td>{{ s.notes }}</td>
+        <td><a href="https://www.tradingview.com/chart/?symbol=NSE:{{ s.symbol|urlencode }}" target="_blank" rel="noopener">TradingView</a></td></tr>
+    {% else %}
+    <tr><td colspan="10" class="muted">No setups passed the trend filter on this date.</td></tr>
+    {% endfor %}
+  </table>
+</div>
+{% endblock %}

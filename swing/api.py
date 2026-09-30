@@ -90,6 +90,16 @@ def create_api(context_factory: Callable[[], services.Context] = services.build_
             return _render(request, "universe.html", data=data)
         return data
 
+    @api.get("/scan")
+    def scan(request: Request, date_: Optional[date] = Query(default=None, alias="date"), format: str = "json"):
+        try:
+            data = services.scan(ctx, date_)
+        except services.NotReadyError as exc:
+            return not_ready(exc)
+        if format == "html":
+            return _render(request, "scan.html", data=data)
+        return data
+
     return api
 
 

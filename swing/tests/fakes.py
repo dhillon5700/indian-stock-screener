@@ -30,7 +30,8 @@ def make_cfg(tmp_path: Path, overrides: Optional[dict] = None, change_log_rows: 
     (ref / "symbol_changes_extra.csv").write_text("old_symbol,new_symbol,change_date,company_name,source\n")
     (ref / "corporate_action_overrides.csv").write_text("symbol,ex_date,kind,ratio,reason\n")
     base = {"history.start_date": "2024-01-01", "sources.nse.throttle_seconds": 0.0,
-            "universe.change_log_audited_from": None}   # test change logs are not audited
+            "universe.change_log_audited_from": None,   # test change logs are not audited
+            "tracking.retrain.enabled": False}          # tests opt in to retraining explicitly
     base.update(overrides or {})
     return cfg.with_overrides(base)
 

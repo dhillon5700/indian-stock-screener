@@ -274,3 +274,49 @@ def analyze(ctx: Context, symbol: str, on: Optional[date] = None) -> dict:
         return _wrap(run(ctx, symbol, on))
     except SymbolNotFound as exc:
         raise SymbolNotFoundError(exc.symbol, exc.suggestions) from exc
+
+
+# ---------------------------------------------------------------- Phase 7
+def _latest_session(ctx: Context) -> date:
+    cal = TradingCalendar.from_store(ctx.store, ctx.cfg)
+    have = ctx.store.bhavcopy_dates()
+    d = cal.latest_completed_session(ctx.clock())
+    return max([x for x in have if x <= d], default=d)
+
+
+def tracking(ctx: Context, refresh: bool = True) -> dict:
+    """Resolve outcomes and return the tracking dashboard (with paper books and drift alerts)."""
+    from swing.tracking.dashboard import dashboard
+    from swing.tracking.outcomes import resolve_outcomes
+    from swing.tracking.paper import paper_trading
+
+    d = _latest_session(ctx)
+    res = resolve_outcomes(ctx.store, ctx.cfg, d) if refresh else None
+    paper = paper_trading(ctx.store, ctx.cfg, d)
+    out = dashboard(ctx.store, ctx.cfg, d, include_features=True, paper=paper)
+    out["outcomes_resolved_now"] = res
+    return _wrap(out)
+
+
+def paper(ctx: Context) -> dict:
+    from swing.tracking.paper import paper_trading
+
+    return _wrap(paper_trading(ctx.store, ctx.cfg, _latest_session(ctx)))
+
+
+def promote_model(ctx: Context, version: str) -> dict:
+    from swing.tracking.retrain import promote_version
+
+    return _wrap(promote_version(ctx.store, version, reason="manual promote"))
+
+
+def rollback_model(ctx: Context, version: str) -> dict:
+    from swing.tracking.retrain import rollback_to
+
+    return _wrap(rollback_to(ctx.store, version))
+
+
+def retrain_now(ctx: Context, reason: str = "manual") -> dict:
+    from swing.tracking.retrain import retrain
+
+    return _wrap(retrain(ctx.store, ctx.cfg, reason))

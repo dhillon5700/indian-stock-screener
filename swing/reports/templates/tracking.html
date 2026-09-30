@@ -1,0 +1,25 @@
+{% extends "base.html" %}
+{% block title %}Tracking{% endblock %}
+{% block heading %}Tracking and drift ({{ data.as_of }}){% endblock %}
+{% block content %}
+{% if data.alerts %}<div class="card warn"><b>Alerts</b><ul>{% for a in data.alerts %}<li>{{ a }}</li>{% endfor %}</ul></div>
+{% else %}<div class="card"><b class="ok">No drift alerts.</b></div>{% endif %}
+{% set p = data.predictions %}
+<div class="card"><div class="grid">
+  <div class="stat"><span class="muted">Logged</span><b>{{ p.total }}</b></div>
+  <div class="stat"><span class="muted">Open</span><b>{{ p.open }}</b></div>
+  <div class="stat"><span class="muted">Closed</span><b>{{ p.closed }}</b></div>
+  {% if data.live %}<div class="stat"><span class="muted">Hit rate (live / expected)</span><b>{{ data.live.hit_rate|pct(0) }} / {{ data.live.expected_hit_rate|pct(0) }}</b></div>
+  <div class="stat"><span class="muted">Rolling expectancy</span><b>{{ data.live.rolling_expectancy_r|num(2) }}R</b></div>
+  <div class="stat"><span class="muted">Max drawdown</span><b>{{ data.live.max_drawdown_r|num(1) }}R</b></div>{% endif %}
+</div>{% if data.live and data.live.note %}<p class="muted">{{ data.live.note }}</p>{% endif %}</div>
+{% if data.live %}<div class="card table-wrap"><h2 style="margin-top:0;font-size:1.1rem">Live vs backtest, by setup</h2>
+<table><tr><th>Setup</th><th>Closed</th><th>Live hit</th><th>Backtest hit</th><th>Live mean R</th><th>Backtest mean net R</th></tr>
+{% for k, s in data.live.by_setup.items() %}<tr><td>{{ k }}</td><td>{{ s.n }}</td><td>{{ s.hit_rate|pct(0) }}</td><td>{{ s.backtest_hit_rate|pct(0) }}</td><td>{{ s.mean_r|num(2) }}</td><td>{{ s.backtest_mean_r_net|num(2) }}</td></tr>{% endfor %}</table></div>{% endif %}
+{% if data.paper %}<div class="card table-wrap"><h2 style="margin-top:0;font-size:1.1rem">Paper books</h2>
+<table><tr><th>Book</th><th>Days</th><th>Return</th><th>Max DD</th><th>Trades</th></tr>
+{% for k, b in data.paper.items() %}<tr><td>{{ k }}</td><td>{{ b.days }}</td><td>{{ b.total_return|pct(2) }}</td><td>{{ b.max_drawdown|pct(2) }}</td><td>{{ b.trades }}</td></tr>{% endfor %}</table>
+{% if data.expectations.momentum_backtest %}<p class="muted">Momentum backtest: CAGR {{ data.expectations.momentum_backtest.cagr_post_tax|pct(1) }}, max DD {{ data.expectations.momentum_backtest.max_drawdown|pct(1) }}.</p>{% endif %}</div>{% endif %}
+{% if data.feature_drift %}<div class="card table-wrap"><h2 style="margin-top:0;font-size:1.1rem">Feature drift (PSI, recent {{ data.feature_drift.recent_signals }} signals since {{ data.feature_drift.recent_from }})</h2>
+<table><tr><th>Feature</th><th>PSI</th></tr>{% for k, v in data.feature_drift.psi.items() %}<tr><td>{{ k }}</td><td class="{{ 'err' if v and v > 0.25 else '' }}">{{ v|num(3) }}</td></tr>{% endfor %}</table></div>{% endif %}
+{% endblock %}

@@ -136,6 +136,10 @@ def feature_inputs(data, store, cfg: Config) -> FeatureInputs:
         if f is not None and not f.empty:
             indices[name] = f.assign(date=pd.to_datetime(f["date"])).set_index("date")["close"].sort_index()
     bh = store.read_bhavcopy()
+    if bh.empty or "deliv_pct" not in bh.columns:
+        delivery = pd.DataFrame(np.nan, index=idx, columns=closes.columns)
+        sector_index = {k: v for k, v in cfg["sources"]["sector_index_map"].items()}
+        return FeatureInputs(closes, member, cap, indices, delivery, sector_index)
     bh = bh[bh["series"].isin(["EQ", "BE", "BZ", "RR", "IV"])]
     canon = make_canonicalizer(store.query("SELECT old_symbol, new_symbol, change_date FROM symbol_changes"))
     renamed = set(store.query("SELECT old_symbol FROM symbol_changes")["old_symbol"])

@@ -1,0 +1,13 @@
+{% extends "base.html" %}
+{% block title %}Paper trading{% endblock %}
+{% block heading %}Paper trading since {{ data.start_date }} (as of {{ data.as_of }}){% endblock %}
+{% block content %}
+<div class="card"><p>{{ data.note }}</p><p><b>{{ data.status }}</b></p></div>
+{% for k, b in data.books.items() %}<div class="card table-wrap"><h2 style="margin-top:0;font-size:1.1rem">{{ k }}</h2>
+<div class="grid"><div class="stat"><span class="muted">Return</span><b>{{ b.total_return|pct(2) }}</b></div>
+<div class="stat"><span class="muted">Max DD</span><b>{{ b.max_drawdown|pct(2) }}</b></div>
+<div class="stat"><span class="muted">Trades</span><b>{{ b.trades }}</b></div>
+<div class="stat"><span class="muted">Open today</span><b>{{ b.open_positions_today }}</b></div></div>
+{% if b.trades_list %}<table><tr>{% for c in b.trades_list[0].keys() %}<th>{{ c }}</th>{% endfor %}</tr>
+{% for t in b.trades_list %}<tr>{% for c, v in t.items() %}<td>{{ v|num if v is number else v }}</td>{% endfor %}</tr>{% endfor %}</table>{% endif %}</div>{% endfor %}
+{% endblock %}

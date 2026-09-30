@@ -127,6 +127,32 @@ def _own_history(store, sym: str) -> dict:
             for k, g in st.groupby("setup")}
 
 
+def _score_setups(ctx, d: date, sym: str, setups: list, champion, not_member: bool) -> Optional[str]:
+    """Attach the champion's probability, EV and SHAP drivers to each active setup (in place)."""
+    if champion is None:
+        return None
+    if not_member:
+        for s in setups:
+            s["probability_note"] = "not scored: the model was trained on index members only"
+        return None
+    from swing.models.scoring import score_signals
+    from swing.pipeline.daily import _scan_frame
+
+    frame = _scan_frame(ctx, d)
+    frame = frame[frame["symbol"] == sym].reset_index(drop=True)
+    sc = score_signals(ctx.store, ctx.cfg, frame) if len(frame) else None
+    if sc is None:
+        return None
+    by_setup = {se: i for i, se in enumerate(frame["setup"])}
+    for s in setups:
+        i = by_setup.get(s["setup"])
+        if i is not None:
+            s["probability"], s["ev_pct"], s["drivers"] = float(sc["p"][i]), float(sc["ev_pct"][i]), sc["drivers"][i]
+            s["probability_note"] = (f"p(target before stop) {s['probability']:.0%} from model {sc['model_version']} "
+                                     f"trained through {sc['trained_through']}")
+    return sc["model_version"]
+
+
 def analyze(ctx, raw_symbol: str, on: Optional[date] = None) -> dict:
     from swing.models.registry import load_model
     from swing.pipeline.momentum_live import price_panels
@@ -201,9 +227,11 @@ def analyze(ctx, raw_symbol: str, on: Optional[date] = None) -> dict:
                            "reward_pct": r.reward_pct, "rr": r.reward_pct / r.risk_pct if r.risk_pct else None,
                            "risk_ok": bool(r.risk_ok), "qty": qty, "probability": None, "probability_note": model_note,
                            "features": r.features})
-        log_predictions(store, "analyze", [{"signal_date": d, "symbol": sym, "setup": s["setup"], "p_win": None,
-                                            "entry_ref": s["entry_ref"], "stop": s["stop"], "target": s["target"]}
-                                           for s in setups], None, int(cfg["risk"]["time_stop_sessions"]))
+        version = _score_setups(ctx, d, sym, setups, champion, row.empty)
+        log_predictions(store, "analyze", [{"signal_date": d, "symbol": sym, "setup": s["setup"],
+                                            "p_win": s["probability"], "entry_ref": s["entry_ref"], "stop": s["stop"],
+                                            "target": s["target"]} for s in setups],
+                        version, int(cfg["risk"]["time_stop_sessions"]))
     mom_rank = None
     if not row.empty:
         closes, turn = price_panels(store, list(members["symbol"]), d, int(cfg["momentum"]["min_history_sessions"]) + 30)
@@ -243,6 +271,8 @@ def text_report(a: dict) -> str:
             L.append(f"  ACTIVE {s['setup']}: entry ~{s['entry_ref']:.2f}  stop {s['stop']:.2f} ({s['risk_pct']:.1%})  "
                      f"target {s['target']:.2f} ({s['reward_pct']:.1%})  R:R {s['rr']:.1f}  qty {s['qty']}  "
                      f"trend filter {'pass' if s['passes_trend_filter'] else 'FAIL'}  | {s['probability_note']}")
+            if s.get("drivers"):
+                L.append("      drivers: " + ", ".join(f"{x['feature']} {x['shap']:+.3f}" for x in s["drivers"]))
     else:
         L.append("  no setup active today. Nearest (if it triggers):")
         for n in a["nearest_setups"]:

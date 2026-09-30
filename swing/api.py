@@ -129,8 +129,10 @@ def create_api(context_factory: Callable[[], services.Context] = services.build_
         return data
 
     @api.post("/train")
-    def train_run(force_holdout: bool = False):
-        job_id = jobs.submit("train", lambda: services.train(ctx, force_holdout), {"force_holdout": force_holdout})
+    def train_run(force_holdout: bool = False, mode: str = "evaluate"):
+        fn = (lambda: services.retrain_now(ctx, "manual (API)")) if mode == "retrain" else \
+            (lambda: services.train(ctx, force_holdout))
+        job_id = jobs.submit("train", fn, {"force_holdout": force_holdout, "mode": mode})
         return JSONResponse(status_code=202, content={"disclaimer": DISCLAIMER, "job_id": job_id,
                                                       "status_url": f"jobs/{job_id}"})
 
@@ -194,6 +196,36 @@ def create_api(context_factory: Callable[[], services.Context] = services.build_
                          or [{"symbol": data["symbol"], "active_setups": 0}]).to_csv(buf, index=False)
             return PlainTextResponse(buf.getvalue(), media_type="text/csv")
         return data
+
+    @api.get("/tracking")
+    def tracking(request: Request, format: str = "json"):
+        data = services.tracking(ctx)
+        if format == "html":
+            return _render(request, "tracking.html", data=data)
+        return data
+
+    @api.get("/paper")
+    def paper(request: Request, format: str = "json"):
+        data = services.paper(ctx)
+        if format == "html":
+            return _render(request, "paper.html", data=data)
+        return data
+
+    @api.post("/models/{version}/promote")
+    def model_promote(version: str):
+        try:
+            return services.promote_model(ctx, version)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc))
+
+    @api.post("/models/{version}/rollback")
+    def model_rollback(version: str):
+        try:
+            return services.rollback_model(ctx, version)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc))
+        except ValueError as exc:
+            return JSONResponse(status_code=409, content={"disclaimer": DISCLAIMER, "error": str(exc)})
 
     @api.get("/scan")
     def scan(request: Request, date_: Optional[date] = Query(default=None, alias="date"), format: str = "json"):

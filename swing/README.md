@@ -373,9 +373,42 @@ The variants and rule are in `config.yaml` under `experiments` and were committe
 - **Any NSE stock.** A stock outside the tracked universe is built on the fly from the stored bhavcopy, with a warning.
 - **Uses only data up to the analysis date.** It shows the price, the trend filter with the reason for each rule, the active setups (entry, stop, target, risk, reward, R:R, quantity), days to results, F&O ban status, momentum rank, the stock's own backtest history per setup, and a TradingView link.
 - **No active setup:** the report says so and shows what would trigger each setup, clearly labelled "if it triggers".
-- **Probabilities:** none are shown while no model is accepted, and the report says so.
+- **Probabilities:** none are shown while no model is accepted, and the report says so. With a champion, each setup shows p with the model version, training cutoff and top SHAP drivers.
 - **Warnings:** stocks outside the Nifty 500, below the turnover floor, with short history, or with an unadjusted demerger in the past year.
 - **Logging:** every analysis with an active setup is logged to the prediction store.
+
+## Tracking, drift, retraining and paper trading (Phase 7)
+
+Every daily run, after the report is built:
+
+1. **Outcomes.** Logged predictions (daily and analyze) are resolved with the backtest's rule: entry at the next open, and target before stop within the horizon (stop first on a same-bar tie). A prediction stays open until its window completes.
+2. **Paper trading.** From `tracking.paper.start_date` (2026-09-30), two books are replayed with the backtest engines on point-in-time data: the live momentum variant, and the swing watchlist traded under the headline rules. No orders are placed.
+3. **Dashboard and drift** (`python -m swing.main tracking`, `GET /swing/tracking`):
+   - the live hit rate against the expected one (the model's p where logged, otherwise the setup's backtest hit rate);
+   - rolling expectancy, cumulative R and max drawdown, per setup against the backtest;
+   - paper books against backtest expectations.
+
+   There are two alerts, both sent as warnings and as a `drift` notification:
+   - **Performance:** at least 30 closed predictions, and the hit rate more than 10 points below expected.
+   - **Features:** a signal-level feature's PSI against the pre-holdout signals is above 0.25, over the last 60 sessions. Market-wide features are excluded because a 60-session window of a slow-moving index statistic always shows high PSI.
+4. **Retraining** (`tracking.retrain`):
+   - **When:** weekly, on the first run of each ISO week, or early on a drift alert, at most every 3 days.
+   - **Challenger:** trained on labelled signals ending a purge gap before the last 6 months.
+   - **Comparison:** challenger and incumbent are compared on log loss over those 6 months. The incumbent is the champion if it was also trained before that window; otherwise it is a constant base-rate predictor, so any model must add information before it is ever deployed.
+   - **Outcome:** a winning challenger is promoted automatically, and a losing one is kept as `challenger_rejected`. Every run is logged in `model_events`.
+   - **First run (2026-09-30):** challenger log loss 0.536 against 0.523 for the base rate (AUC 0.50), so it was rejected. This is consistent with Phase 5.
+5. **Scoring.** When a champion exists, watchlist rows and analyze setups show p(target before stop), EV, the model version and training cutoff, and the top SHAP drivers. Stocks outside the index are never scored.
+
+Manual controls:
+
+| Action | CLI | API |
+|---|---|---|
+| Retrain now | `python -m swing.main train --retrain` | `POST /swing/train?mode=retrain` |
+| Promote a version | `python -m swing.main models --promote v3_20261005` | `POST /swing/models/{v}/promote` |
+| Roll back to a previously deployed version | `python -m swing.main models --rollback v1_...` | `POST /swing/models/{v}/rollback` |
+| Paper results | `python -m swing.main paper` | `GET /swing/paper` |
+
+The daily run takes about 90 s, or about 4.5 min on a retrain day.
 
 ## Storage layout (git-ignored)
 

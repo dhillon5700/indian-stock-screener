@@ -12,8 +12,7 @@ from datetime import date
 
 from swing import DISCLAIMER
 
-_LATER = {"paper": 7,
-}
+_LATER: dict = {}
 
 
 def _print(payload: dict, as_json: bool) -> None:
@@ -57,8 +56,13 @@ def main(argv: list[str] | None = None) -> int:
     dl.add_argument("--skip-update", action="store_true", help="use the stored data as is")
     tr = sub.add_parser("train", help="walk-forward ML evaluation, decision rule, final model, one holdout look")
     tr.add_argument("--force-holdout", action="store_true", help="re-run even though the holdout was already used")
+    tr.add_argument("--retrain", action="store_true", help="champion-vs-challenger retrain on the latest data")
     sub.add_parser("evaluate", help="show the latest ML evaluation and the model registry")
-    sub.add_parser("models", help="list registered models")
+    md = sub.add_parser("models", help="list registered models; promote or roll back")
+    md.add_argument("--promote", metavar="VERSION")
+    md.add_argument("--rollback", metavar="VERSION")
+    sub.add_parser("tracking", help="resolve outcomes; live vs expected, drift alerts, paper books")
+    sub.add_parser("paper", help="paper-trading results of the live strategies")
     mo = sub.add_parser("momentum", help="momentum benchmark vs swing and NSE factor indices")
     mo.add_argument("--start", type=date.fromisoformat)
     mo.add_argument("--end", type=date.fromisoformat)
@@ -137,6 +141,15 @@ def main(argv: list[str] | None = None) -> int:
                 print(_text_summary(out))
                 print(f"  report: {out['outputs']['html']}")
             return 0
+        if args.command == "train" and args.retrain:
+            out = services.retrain_now(ctx, "manual (CLI)")
+            _print(out, args.json)
+            if not args.json:
+                print(f"retrain -> {out['version']}  promoted={out['promoted']}")
+                print(f"  window {out['eval_window']} ({out['window_rows']} signals)")
+                print(f"  challenger {out['challenger']}")
+                print(f"  incumbent  {out['incumbent']}")
+            return 0
         if args.command == "train":
             out = services.train(ctx, args.force_holdout)
             _print(out, args.json)
@@ -156,14 +169,53 @@ def main(argv: list[str] | None = None) -> int:
                       f"portfolios { {k: round(100 * (v['cagr_post_tax'] or 0), 1) for k, v in h.get('portfolios', {}).items()} }")
                 print(f"  report: {out['report_path']}")
             return 0
+        if args.command == "models" and (args.promote or args.rollback):
+            out = (services.promote_model(ctx, args.promote) if args.promote
+                   else services.rollback_model(ctx, args.rollback))
+            print(json.dumps(out, indent=2, default=str))
+            return 0
+        if args.command == "tracking":
+            out = services.tracking(ctx)
+            _print(out, args.json)
+            if not args.json:
+                pr = out["predictions"]
+                print(f"tracking {out['as_of']}: {pr['total']} logged, {pr['open']} open, {pr['closed']} closed {pr['by_source']}")
+                if "live" in out:
+                    lv = out["live"]
+                    print(f"  live hit rate {lv['hit_rate']:.0%} vs expected {lv['expected_hit_rate']:.0%}; mean {lv['mean_r']:+.2f}R; "
+                          f"rolling {lv['rolling_hit_rate']:.0%} / {lv['rolling_expectancy_r']:+.2f}R; max DD {lv['max_drawdown_r']:.1f}R")
+                fd = out.get("feature_drift", {})
+                print(f"  feature PSI (recent {fd.get('recent_signals')} signals since {fd.get('recent_from')}): "
+                      f"{ {k: round(v, 3) for k, v in fd.get('psi', {}).items() if v == v} }")
+                for k, b in (out.get("paper") or {}).items():
+                    print(f"  paper {k}: {b}")
+                for a in out["alerts"] or ["no alerts"]:
+                    print(f"  ALERT: {a}" if a != "no alerts" else "  no alerts")
+            return 0
+        if args.command == "paper":
+            out = services.paper(ctx)
+            _print(out, args.json)
+            if not args.json:
+                print(f"paper trading from {out['start_date']} as of {out['as_of']}: {out['status']}")
+                for k, b in out.get("books", {}).items():
+                    print(f"  {k}: return {100 * (b.get('total_return') or 0):.2f}%  maxDD {100 * (b.get('max_drawdown') or 0):.2f}%  "
+                          f"trades {b.get('trades')}  open today {b.get('open_positions_today')}")
+            return 0
         if args.command in ("evaluate", "models"):
             out = services.models(ctx)
             _print(out, args.json)
             if not args.json:
                 for mdl in out["models"]:
                     md = mdl["metadata"]
-                    print(f"  {mdl['version']:<14} {mdl['status']:<10} trained through {md.get('trained_through')}  "
-                          f"OOS AUC {md.get('oos_auc_pooled', float('nan')):.3f}  decision {md.get('decision', {}).get('verdict')}")
+                    head = f"  {mdl['version']:<14} {mdl['status']:<19} trained through {md.get('trained_through')}  "
+                    if "retrain" in md:
+                        rt, inc = md["retrain"], md["retrain"]["incumbent"]
+                        print(head + f"retrain ({rt['reason']}): log loss {rt['challenger']['log_loss']:.4f} vs "
+                              f"{inc['kind']} {inc['log_loss'] if inc['log_loss'] is None else round(inc['log_loss'], 4)} "
+                              f"on {rt['eval_window'][0]}..{rt['eval_window'][1]}")
+                    else:
+                        print(head + f"OOS AUC {md.get('oos_auc_pooled', float('nan')):.3f}  "
+                              f"decision {md.get('decision', {}).get('verdict')}")
             return 0
         if args.command == "momentum":
             out = services.momentum(ctx, True, args.start, args.end)

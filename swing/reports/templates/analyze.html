@@ -19,7 +19,7 @@
 <div class="card table-wrap"><h2 style="margin-top:0;font-size:1.1rem">Setups</h2>
 {% if data.active_setups %}<table><tr><th>Setup</th><th>Entry</th><th>Stop</th><th>Target</th><th>Risk</th><th>Reward</th><th>R:R</th><th>Qty</th><th>Probability</th></tr>
 {% for s in data.active_setups %}<tr><td>{{ s.setup }}{% if not s.passes_trend_filter %} (fails trend filter){% endif %}</td><td>{{ s.entry_ref|num }}</td><td>{{ s.stop|num }}</td>
-<td>{{ s.target|num }}</td><td>{{ s.risk_pct|pct(1) }}</td><td>{{ s.reward_pct|pct(1) }}</td><td>{{ s.rr|num(1) }}</td><td>{{ s.qty }}</td><td class="muted">{{ s.probability_note }}</td></tr>{% endfor %}</table>
+<td>{{ s.target|num }}</td><td>{{ s.risk_pct|pct(1) }}</td><td>{{ s.reward_pct|pct(1) }}</td><td>{{ s.rr|num(1) }}</td><td>{{ s.qty }}</td><td class="muted">{{ s.probability_note }}{% if s.drivers %}<br>drivers: {% for x in s.drivers %}{{ x.feature }} {{ "%+.3f"|format(x.shap) }}{% if not loop.last %}, {% endif %}{% endfor %}{% endif %}</td></tr>{% endfor %}</table>
 {% else %}<p><b>No setup is active.</b> What would trigger one (not a live signal):</p>
 <ul>{% for n in data.nearest_setups %}<li><b>{{ n.setup }}</b>: {{ n.trigger }}</li>{% endfor %}</ul>{% endif %}</div>
 <div class="card"><h2 style="margin-top:0;font-size:1.1rem">Events and history</h2>

@@ -468,15 +468,22 @@ tracking:
     max_win_rate_shortfall: 0.10
     psi_threshold: 0.25
     psi_bins: 10
+    recent_sessions: 60           # signals in the last N sessions are compared with the training period
+    # signal-level features only: market-wide state (breadth, VIX, Nifty vs SMA200) moves slowly, so any
+    # 60-session window sits in one or two bins of the long-run distribution and would always "drift"
+    psi_features: [rsi, volume_ratio, range_ratio, rs_rank, atr_pct, dist_ema20, dist_sma200, pct_from_high52,
+                   log_turnover_cr]
   retrain:
-    schedule: weekly              # weekly | monthly
-    weekday: saturday             # used when schedule = weekly
+    enabled: true
+    schedule: weekly              # weekly = first daily run of each ISO week; monthly = first run of each month
     on_drift: true
+    drift_min_days_between: 3     # a standing drift alert retrains early at most every N days
     champion_eval_months: 6       # most recent OOS window
     champion_metric: log_loss     # secondary: top-N EV after costs
     min_improvement: 0.0
   paper:
     enabled: true
+    start_date: 2026-09-30        # paper trading starts here (as-if-live from this date on)
     initial_capital: 1000000
     use_portfolio_rules: true
 

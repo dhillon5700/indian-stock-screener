@@ -121,11 +121,21 @@ def run_daily(ctx, force: bool = False, skip_update: bool = False, sleep: Callab
             warnings.append(f"{s['symbol']} ({s['strategy']}): {a}")
 
     stats = _setup_stats(ctx.store)
+    scores = None
+    if champion is not None and scan["signals"]:
+        from swing.models.scoring import score_signals
+
+        frame = _scan_frame(ctx, d)
+        sc = score_signals(ctx.store, cfg, frame)
+        if sc is not None:
+            scores = {"by_key": {(sy, se): (float(pp), float(ee)) for sy, se, pp, ee in
+                                 zip(frame["symbol"], frame["setup"], sc["p"], sc["ev_pct"])},
+                      "model_version": sc["model_version"], "trained_through": sc["trained_through"]}
     capital = float(pc["account_capital"])
     risk_amt = float(cfg["portfolio"]["risk_per_trade"]) * capital
     max_val = float(cfg["portfolio"]["max_position_frac"]) * capital
     watch = []
-    for r in scan["signals"]:
+    for i, r in enumerate(scan["signals"]):
         risk_ps = r["entry_ref"] - r["stop"]
         qty = int(min(risk_amt // risk_ps, max_val // r["entry_ref"])) if risk_ps > 0 else 0
         st = stats.get(r["setup"], {})
@@ -139,10 +149,15 @@ def run_daily(ctx, force: bool = False, skip_update: bool = False, sleep: Callab
             "qty": qty, "value": qty * r["entry_ref"], "rs_rank": r["rs_rank"], "sector": r["sector"],
             "cap_bucket": r["cap_bucket"], "setup_hit_rate": st.get("hit_rate"), "setup_mean_r_net": st.get("mean_r_net"),
             "notes": "; ".join(n for n in notes if n),
-            "tradingview": pc["tradingview_url"].format(symbol=r["symbol"])})
-    log_predictions(ctx.store, "daily", [{"signal_date": d, "symbol": w["symbol"], "setup": w["setup"], "p_win": None,
+            "tradingview": pc["tradingview_url"].format(symbol=r["symbol"]),
+            "p_win": None if scores is None else scores["by_key"].get((r["symbol"], r["setup"]), (None, None))[0],
+            "ev_pct": None if scores is None else scores["by_key"].get((r["symbol"], r["setup"]), (None, None))[1],
+            "model": None if scores is None else f"{scores['model_version']} (trained through {scores['trained_through']})"})
+    log_predictions(ctx.store, "daily", [{"signal_date": d, "symbol": w["symbol"], "setup": w["setup"], "p_win": w["p_win"],
                                           "entry_ref": w["close"], "stop": w["stop"], "target": w["target"]}
-                                         for w in watch], None, int(cfg["risk"]["time_stop_sessions"]))
+                                         for w in watch], None if scores is None else scores["model_version"],
+                    int(cfg["risk"]["time_stop_sessions"]))
+    tracking = _tracking(ctx, cfg, d, warnings, notify_fn)
 
     report = {
         "disclaimer": DISCLAIMER, "date": str(d), "generated_at": datetime.now(IST).isoformat(timespec="seconds"),
@@ -152,6 +167,7 @@ def run_daily(ctx, force: bool = False, skip_update: bool = False, sleep: Callab
         "scan_summary": scan["summary"], "quality": q["summary"] if q else None,
         "update": {k: update[k] for k in ("run_id", "status", "duration_seconds", "latest_session")} if update else None,
         "model": None if champion is None else champion[1].get("version"),
+        "tracking": tracking,
     }
     paths = _write_outputs(cfg, report)
     report["outputs"] = paths
@@ -193,6 +209,50 @@ def _write_outputs(cfg: Config, report: dict) -> dict:
     (cfg.path("paths.reports_dir") / "daily_latest.html").write_text(html, encoding="utf-8")
     (out / "report.json").write_text(json.dumps(report, indent=2, default=str))
     return {"dir": str(out), "html": str(out / "report.html")}
+
+
+def _scan_frame(ctx, d: date) -> pd.DataFrame:
+    """The day's signals with the full indicator context (the scan endpoint trims columns)."""
+    from swing.scanner.scan import scan_date
+
+    cfg, store = ctx.cfg, ctx.store
+    cal = TradingCalendar.from_store(store, cfg)
+    res = scan_date(store, cfg, d, store.query("SELECT * FROM universe_membership"),
+                    store.query("SELECT symbol, company_name, industry FROM symbols"),
+                    store.read_index(cfg["indicators"]["rs_benchmark"]), cal)
+    return res["signals"].assign(date=pd.Timestamp(d))
+
+
+def _tracking(ctx, cfg: Config, d: date, warnings: list, notify_fn) -> dict:
+    """Phase 7 hooks: resolve outcomes, paper books, dashboard + drift, retrain when due."""
+    from swing.tracking.dashboard import dashboard
+    from swing.tracking.outcomes import resolve_outcomes
+    from swing.tracking.paper import paper_trading
+    from swing.tracking.retrain import retrain, retrain_due
+
+    out = {"outcomes": resolve_outcomes(ctx.store, cfg, d)}
+    paper = paper_trading(ctx.store, cfg, d) if cfg["tracking"]["paper"]["enabled"] else None
+    dash = dashboard(ctx.store, cfg, d, include_features=True, paper=paper)
+    out["alerts"] = dash["alerts"]
+    for a in dash["alerts"]:
+        warnings.append(a)
+    if dash["alerts"]:
+        notify_fn(cfg, "drift", f"Swing drift alert {d}", "\n".join(dash["alerts"]))
+    due = retrain_due(ctx.store, cfg, ctx.clock().date(), bool(dash["alerts"]))
+    if due:
+        try:
+            res = retrain(ctx.store, cfg, due)
+            out["retrain"] = {k: res[k] for k in ("reason", "version", "promoted", "challenger", "incumbent")}
+            if res["promoted"]:
+                warnings.append(f"new champion model {res['version']} promoted ({due})")
+        except Exception as exc:
+            warnings.append(f"retraining failed: {type(exc).__name__}: {exc}")
+    with ctx.store.connect() as conn:
+        conn.execute("CREATE TABLE IF NOT EXISTS tracking_runs (date TEXT PRIMARY KEY, dashboard_json TEXT, paper_json TEXT)")
+        conn.execute("INSERT OR REPLACE INTO tracking_runs VALUES (?,?,?)",
+                     (str(d), json.dumps(dash, default=str), json.dumps(paper, default=str)))
+    out["paper"] = dash.get("paper")
+    return out
 
 
 def latest_report(store) -> Optional[dict]:

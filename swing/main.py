@@ -12,8 +12,7 @@ from datetime import date
 
 from swing import DISCLAIMER
 
-_LATER = {
-    "backtest": 3, "momentum": 4, "train": 5, "evaluate": 5,
+_LATER = { "momentum": 4, "train": 5, "evaluate": 5,
     "daily": 6, "analyze": 6, "paper": 7,
 }
 
@@ -51,6 +50,13 @@ def main(argv: list[str] | None = None) -> int:
     un = sub.add_parser("universe", help="point-in-time Nifty 500")
     un.add_argument("--date", type=date.fromisoformat)
     sub.add_parser("quality", help="latest data quality report")
+    bt = sub.add_parser("backtest", help="rule-based backtest grid (exit variants x stops x regime)")
+    bt.add_argument("--variant", help="comma-separated exit variants (default: all)")
+    bt.add_argument("--stop", help="atr,structure (default: both)")
+    bt.add_argument("--regime", help="on,off (default: both)")
+    bt.add_argument("--start", type=date.fromisoformat)
+    bt.add_argument("--end", type=date.fromisoformat)
+    bt.add_argument("--refresh", action="store_true", help="rebuild the cached signal history")
     sc = sub.add_parser("scan", help="setups on a date (default: latest session)")
     sc.add_argument("--date", type=date.fromisoformat)
     sc.add_argument("--symbols", help="comma-separated symbols")
@@ -92,6 +98,27 @@ def main(argv: list[str] | None = None) -> int:
                     print(f"  {m['symbol']:<14} {m['cap_bucket']:<9} {m['sector']}")
                 if out["count"] > 20:
                     print(f"  ... {out['count'] - 20} more (use --json)")
+            return 0
+        if args.command == "backtest":
+            out = services.backtest(
+                ctx, args.variant.split(",") if args.variant else None, args.stop.split(",") if args.stop else None,
+                None if args.regime is None else [x == "on" for x in args.regime.split(",")],
+                args.start, args.end, args.refresh)
+            _print(out, args.json)
+            if not args.json:
+                print(f"backtest {out['run_id']}  {out['period']['start']} .. {out['period']['end']}  "
+                      f"headline {out['headline']}")
+                print(f"  {'variant':<36}{'trades':>7}{'win':>6}{'PF':>6}{'expR':>7}{'CAGR pre':>10}{'CAGR post':>10}"
+                      f"{'avg mo':>8}{'maxDD':>8}{'Sharpe':>8}")
+                for v in out["variants"]:
+                    f = lambda x, p=True: "-" if x is None else (f"{100 * x:.1f}%" if p else f"{x:.2f}")
+                    print(f"  {v['variant']:<36}{v['trades']:>7}{f(v['win_rate']):>6}{f(v['profit_factor'], False):>6}"
+                          f"{f(v['expectancy_r'], False):>7}{f(v['cagr_pre_tax']):>10}{f(v['cagr_post_tax']):>10}"
+                          f"{f(v['avg_month_post_tax']):>8}{f(v['max_drawdown']):>8}{f(v['sharpe'], False):>8}"
+                          + (f"  FLAGS: {v['flags']}" if v["flags"] else ""))
+                for k, b in out["benchmarks"].items():
+                    print(f"  benchmark {k:<26} CAGR {100 * b['cagr']:.1f}%  maxDD {100 * b['max_drawdown']:.1f}%")
+                print(f"  report: {ctx.cfg.path('paths.reports_dir') / 'backtests' / out['run_id'] / 'report.html'}")
             return 0
         if args.command == "scan":
             syms = [s.strip().upper() for s in args.symbols.split(",")] if args.symbols else None

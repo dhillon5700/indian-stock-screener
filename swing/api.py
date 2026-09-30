@@ -16,23 +16,17 @@ from typing import Callable, Optional
 
 from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.responses import HTMLResponse, JSONResponse
-from jinja2 import Environment, FileSystemLoader, select_autoescape
-
 from swing import DISCLAIMER, services
 from swing.common.logging_setup import setup_logging
 from swing.jobs import JobRunner
 
 log = logging.getLogger("swing.api")
 
-_TEMPLATES = Environment(
-    loader=FileSystemLoader(str(Path(__file__).parent / "reports" / "templates")),
-    autoescape=select_autoescape(["html"]),
-)
-
-
 def _render(request: Request, template: str, **ctx) -> HTMLResponse:
+    from swing.reports.render import render
+
     base = request.scope.get("root_path", "").rstrip("/")
-    return HTMLResponse(_TEMPLATES.get_template(template).render(disclaimer=DISCLAIMER, base=base, **ctx))
+    return HTMLResponse(render(template, base=base, **ctx))
 
 
 def create_api(context_factory: Callable[[], services.Context] = services.build_context) -> FastAPI:
@@ -88,6 +82,32 @@ def create_api(context_factory: Callable[[], services.Context] = services.build_
             return not_ready(exc)
         if format == "html":
             return _render(request, "universe.html", data=data)
+        return data
+
+    @api.post("/backtest")
+    def backtest(variant: Optional[str] = None, stop: Optional[str] = None, regime: Optional[str] = None,
+                 start: Optional[date] = None, end: Optional[date] = None):
+        names = variant.split(",") if variant else None
+        stops = stop.split(",") if stop else None
+        regimes = None if regime is None else [x.strip() == "on" for x in regime.split(",")]
+        job_id = jobs.submit("backtest", lambda: services.backtest(ctx, names, stops, regimes, start, end),
+                             {"variant": names, "stop": stops, "regime": regimes, "start": start, "end": end})
+        return JSONResponse(status_code=202, content={"disclaimer": DISCLAIMER, "job_id": job_id,
+                                                      "status_url": f"jobs/{job_id}"})
+
+    @api.get("/backtest")
+    def backtest_list():
+        return services.backtest_runs(ctx)
+
+    @api.get("/backtest/{run_id}")
+    def backtest_get(request: Request, run_id: str, format: str = "json"):
+        data = services.backtest_result(ctx, run_id)
+        if data is None:
+            raise HTTPException(status_code=404, detail="unknown backtest run")
+        if format == "html":
+            from pathlib import Path as _P
+
+            return HTMLResponse(_P(data["report_path"]).read_text(encoding="utf-8"))
         return data
 
     @api.get("/scan")

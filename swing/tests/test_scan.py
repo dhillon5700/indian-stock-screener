@@ -133,3 +133,27 @@ def test_scan_endpoint_and_cli(world, monkeypatch, capsys):
 def test_signal_frame_has_unique_columns(world):
     s = _scan(world)["signals"]
     assert not s.columns.duplicated().any()
+
+
+def test_backtest_runs_and_is_served(world, monkeypatch):
+    """End-to-end wiring on the scan test world: grid runs, report saved, endpoints serve it."""
+    cfg, store, d, membership = world
+    cfg2 = cfg.with_overrides({"backtest.start_date": "2023-06-01"})
+    from swing.tests.fakes import FakeTransport, fake_http
+
+    def factory():
+        return services.Context(cfg2, Store(cfg2), fake_http(cfg2, FakeTransport()), None, None,
+                                clock=lambda: pd.Timestamp(f"{d} 18:00", tz="Asia/Kolkata").to_pydatetime())
+    ctx = factory()
+    out = services.backtest(ctx, ["fixed_2r"], ["atr"], [False])
+    assert out["disclaimer"] == DISCLAIMER and len(out["variants"]) == 1
+    assert out["headline"] == "fixed_2r|atr|regime_off"
+    assert set(out["benchmarks"]) >= {"nifty50_buy_hold", "fund_13pct_post_tax"}
+    with TestClient(create_api(factory)) as c:
+        runs = c.get("/backtest").json()["runs"]
+        assert runs[0]["run_id"] == out["run_id"]
+        got = c.get(f"/backtest/{out['run_id']}").json()
+        assert got["run_id"] == out["run_id"]
+        html = c.get(f"/backtest/{out['run_id']}", params={"format": "html"})
+        assert html.status_code == 200 and DISCLAIMER in html.text and "data:image/png;base64" in html.text
+        assert c.get("/backtest/nope").status_code == 404

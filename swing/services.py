@@ -64,7 +64,7 @@ def _clean(obj):
         return [_clean(v) for v in obj]
     if hasattr(obj, "item") and not isinstance(obj, (str, bytes)):
         obj = obj.item()
-    if isinstance(obj, float) and obj != obj:
+    if isinstance(obj, float) and (obj != obj or obj in (float("inf"), float("-inf"))):
         return None
     if obj is pd.NaT:
         return None
@@ -162,3 +162,28 @@ def scan(ctx: Context, on: Optional[date] = None, symbols: Optional[list[str]] =
                   "summary": res["summary"], "signals": rows, "survivorship": survivorship(ctx),
                   "note": "Entry reference = signal-day close; the backtest enters at the next open. "
                           "Setups only: probabilities arrive with the Phase 5 model."})
+
+
+# ---------------------------------------------------------------- Phase 3
+def backtest(ctx: Context, variants: Optional[list[str]] = None, stops: Optional[list[str]] = None,
+             regimes: Optional[list[bool]] = None, start: Optional[date] = None, end: Optional[date] = None,
+             refresh: bool = False) -> dict:
+    """Run the rule-based backtest grid (or a filtered part of it) and store the run."""
+    from swing.backtest.runner import run_suite
+
+    if ctx.store.query("SELECT COUNT(*) AS n FROM universe_membership")["n"].iloc[0] == 0:
+        raise NotReadyError("universe not built yet: run `python -m swing.main update-data` first")
+    return _wrap(run_suite(ctx.store, ctx.cfg, variants, stops, regimes, start, end, refresh))
+
+
+def backtest_runs(ctx: Context) -> dict:
+    from swing.backtest.runner import list_runs
+
+    return _wrap({"runs": list_runs(ctx.store)})
+
+
+def backtest_result(ctx: Context, run_id: str) -> Optional[dict]:
+    from swing.backtest.runner import load_run
+
+    r = load_run(ctx.store, run_id)
+    return None if r is None else _wrap(r["summary"] | {"report_path": r["path"] + "/report.html"})

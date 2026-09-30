@@ -8,7 +8,7 @@ This module lives inside Stock Screener. All of its code is in `swing/` and its 
 |---|---|
 | 1. Data layer | built |
 | 2. Indicators and setup scanner | built |
-| 3. Rule-based backtest | not started |
+| 3. Rule-based backtest | built |
 | 4. Momentum benchmark | not started |
 | 5. ML layer | not started |
 | 6. Daily pipeline, single-stock analysis | not started |
@@ -33,6 +33,7 @@ python -m swing.main update-data --bhavcopy-full   # one-off NSE archive backfil
 python -m swing.main universe --date 2023-06-30
 python -m swing.main quality
 python -m swing.main scan [--date 2024-03-15]      # setups on a date (default: latest session)
+python -m swing.main backtest [--variant fixed_2r] [--stop atr] [--regime on]   # rule-based backtest grid
 ```
 
 `serve` uses Streamlit's ASGI `App` to mount the API at `/swing` next to the unchanged `ui/app.py`. `App` is experimental in Streamlit. If a future release drops it, run the two servers separately: `streamlit run ui/app.py` and `uvicorn swing.api:app --port 8502`.
@@ -48,6 +49,8 @@ All endpoints return JSON. Add `?format=html` to get a mobile-friendly page. Eve
 | GET | `/swing/quality` | Latest data-quality report |
 | GET | `/swing/universe?date=YYYY-MM-DD` | Point-in-time Nifty 500, with cap bucket and sector |
 | GET | `/swing/scan?date=YYYY-MM-DD` | Setups that pass the trend filter on that date, with stops, targets, RS rank and event notes |
+| POST | `/swing/backtest?variant=&stop=&regime=&start=&end=` | Starts the backtest grid (or part of it) as a background job |
+| GET | `/swing/backtest`, `/swing/backtest/{run_id}` | Lists runs, or returns one run's summary (`?format=html` returns the full report) |
 | GET | `/swing/` | Module home |
 
 The Streamlit sidebar has a new **Swing** page (`ui/pages/06_swing.py`).
@@ -182,6 +185,65 @@ The scan covers the **point-in-time** members on the scan date. Each stock's dat
 - **Speed:** a single-date scan of 500 stocks takes about 25 s. Full history for all 829 stocks takes about 2 minutes.
 
 **Census 2020–2026** (trend-passing signals on days the stock was an index member): 39,207 signals, about 20 a day. Pullbacks 26,229, breakouts 7,768, VCP 2,837, cup and handle 373. Pullbacks dominate because the rule is loose in a steady uptrend. Phase 5's model is what ranks them.
+
+## Rule-based backtest (Phase 3)
+
+### How the simulation works (`backtest/engine.py`)
+
+Each session is processed in this order:
+
+1. **At the open:**
+   - Positions that gap through their stop exit at the open. So do fixed-target positions that gap through their target.
+   - New entries fill at the open from the previous day's signals.
+   - The entry rules are: regime filter, results blackout (using results dates known on the signal day), F&O ban, gap limit, stop distance between 1% and 10%, 6 positions, 2 per sector, 20% of equity per stock, and the monthly loss limit.
+   - Sizing risks 1% of the previous close's equity per trade, halved while Nifty is below its 50-day average. There is no leverage.
+2. **During the day:** if a bar touches both the stop and a profit level, the stop is assumed to have been hit first. Otherwise the order is stop, then partial profits, then the target.
+3. **At the close:**
+   - The time stop closes a trade after 20 sessions, counting the entry day as 1.
+   - Trailing stops are tightened from the close.
+   - **A position is closed at the close before any demerger, scheme-of-arrangement or rights ex-date.** These events are not price-adjusted, and their record dates are announced well in advance, so this rule could be followed live.
+4. **At each financial-year end:** STCG is paid on the year's net realised gains, with losses offset only within that year (post-tax runs only).
+
+When there are more signals than free slots, the rules-only baseline takes them in setup-priority order (`backtest.same_day_signal_priority`), then by RS rank. Phase 5 replaces this with ranking by expected value.
+
+**The 20% cap usually binds.** With 2×ATR stops, a 1%-risk position is usually bigger than 20% of equity, so the cap decides its size. About five positions then use all the cash, so in practice the book holds about 5 positions, not 6.
+
+### Results, 2020-01-01 to 2026-09-29 (run 20260930T094600-9ea3f6)
+
+Starting capital is ₹10 lakh. Every leg pays charges and slippage.
+
+| Variant | Trades | Win | PF | Exp. R | CAGR pre-tax | CAGR post-tax | Avg month post-tax | Max DD | Sharpe |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| fixed_2r|atr|regime_on | 658 | 43% | 1.05 | 0.036 | 2.6% | 2.2% | 0.28% | -35.8% | -0.22 |
+| fixed_2r|atr|regime_off | 814 | 44% | 1.06 | 0.058 | 4.8% | 2.7% | 0.38% | -35.7% | -0.12 |
+| fixed_2r|structure|regime_on | 578 | 46% | 1.08 | 0.052 | 2.9% | 1.6% | 0.19% | -27.0% | -0.37 |
+| fixed_2r|structure|regime_off | 725 | 45% | 1.02 | 0.028 | 1.1% | 0.2% | 0.15% | -36.4% | -0.33 |
+| atr_trail|atr|regime_on | 550 | 42% | 1.09 | 0.044 | 4.0% | 2.7% | 0.30% | -30.6% | -0.18 |
+| atr_trail|atr|regime_off | 666 | 42% | 1.11 | 0.095 | 7.8% | 5.1% | 0.61% | -41.6% | 0.02 |
+| atr_trail|structure|regime_on | 516 | 43% | 1.07 | 0.008 | 2.5% | 1.5% | 0.19% | -30.0% | -0.32 |
+| atr_trail|structure|regime_off | 669 | 40% | 0.93 | -0.019 | -3.1% | -4.0% | -0.17% | -40.4% | -0.53 |
+| partial_1r_2r|atr|regime_on | 595 | 55% | 1.10 | 0.057 | 4.2% | 2.5% | 0.28% | -27.4% | -0.28 |
+| partial_1r_2r|atr|regime_off | 743 | 55% | 1.07 | 0.047 | 4.2% | 2.0% | 0.29% | -30.3% | -0.23 |
+| partial_1r_2r|structure|regime_on | 549 | 50% | 0.97 | -0.027 | -0.9% | -1.4% | -0.09% | -29.4% | -0.73 |
+| partial_1r_2r|structure|regime_off | 723 | 51% | 0.93 | -0.022 | -3.3% | -4.1% | -0.26% | -36.5% | -0.72 |
+
+| Benchmark | CAGR | Max DD |
+|---|---:|---:|
+| Nifty 50 buy and hold, post-tax | 8.8% | -38.4% |
+| 13% fund, post-tax | 11.9% | n/a |
+
+**No variant beats either benchmark**, and none comes close to the 3–4% a month goal. The best post-tax result is 0.6% a month.
+
+**Signal study.** Every one of the 37,363 signals was traded on its own, net of costs:
+
+| Setup | Signals | Target hit | Mean net R | 95% CI |
+|---|---:|---:|---:|---:|
+| breakout | 7541 | 23% | -0.036 | -0.065 to -0.007 |
+| cup_handle | 334 | 23% | -0.053 | -0.189 to +0.083 |
+| pullback | 26651 | 22% | -0.005 | -0.020 to +0.010 |
+| vcp | 2837 | 24% | -0.040 | -0.088 to +0.008 |
+
+**As specified, the setups have no edge after costs over this period** (all signals: mean -0.015R). They made money in the bull years 2020, 2021 and 2023, and lost in 2022 and 2024–26. The 2R target is hit about 22% of the time; breaking even needs about 33%, plus costs. Among signals, higher RS rank did not do better: the lowest quartile did best. No variant trips the leakage flags. Phase 5 will test whether a model can pick the profitable subset. The baseline to beat is this report.
 
 ## Storage layout (git-ignored)
 

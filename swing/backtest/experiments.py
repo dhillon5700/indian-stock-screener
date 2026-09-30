@@ -53,13 +53,10 @@ def run_experiment(store, cfg: Config, name: str) -> dict:
     data = build_backtest_data(store, cfg)
     # momentum rank on each signal day (data up to that day only)
     closes, _, turnover = price_matrices(data)
-    m = store.query("SELECT symbol, start_date, end_date FROM universe_membership WHERE index_name = ?",
-                    (cfg["universe"]["base_index"],))
-    member = pd.DataFrame(False, index=closes.index, columns=closes.columns)
-    for r in m.itertuples(index=False):
-        if r.symbol in member.columns:
-            e = pd.Timestamp(r.end_date) if r.end_date else pd.Timestamp("2100-01-01")
-            member.loc[(member.index >= pd.Timestamp(r.start_date)) & (member.index < e), r.symbol] = True
+    from swing.data.universe import membership_mask
+
+    m = store.query("SELECT index_name, symbol, start_date, end_date FROM universe_membership")
+    member = membership_mask(m, cfg["universe"]["base_index"], closes.index, list(closes.columns))
     ranks = daily_momentum_ranks(closes, turnover, member, cfg)
     long = ranks.stack().rename("mom_rank").reset_index().rename(columns={"level_0": "date", "level_1": "symbol"})
     long.columns = ["date", "symbol", "mom_rank"]

@@ -233,3 +233,18 @@ def survivorship_status(cfg: Config, change_log: Optional[pd.DataFrame]) -> dict
         )
     return {"ok": ok, "audited_from": audited, "history_start": str(start), "n_changes": n,
             "earliest_change": str(earliest) if earliest else None, "warning": warning}
+
+
+def membership_mask(membership: pd.DataFrame, index_name: str, dates: pd.DatetimeIndex,
+                    symbols: list[str]) -> pd.DataFrame:
+    """Boolean date x symbol frame: was the symbol a member of ``index_name`` on each date?
+
+    Open-ended intervals (current members) have a missing ``end_date`` (None or NaN).
+    """
+    out = pd.DataFrame(False, index=dates, columns=symbols)
+    m = membership[membership["index_name"] == index_name]
+    ends = pd.to_datetime(m["end_date"]).fillna(pd.Timestamp("2100-01-01"))
+    for sym, start, end in zip(m["symbol"], pd.to_datetime(m["start_date"]), ends):
+        if sym in out.columns:
+            out.loc[(dates >= start) & (dates < end), sym] = True
+    return out

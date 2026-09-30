@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from datetime import date
 
+import numpy as np
 import pandas as pd
 import pytest
 
@@ -113,3 +114,16 @@ def test_batch_not_yet_in_current_list_is_applied_forward(tmp_path):
     m2 = build_membership({"nifty500": ["AAA", "NEWBIE"]}, log, WINDOW, canon, current_as_of=date(2026, 10, 1))
     for d in (date(2026, 3, 30), date(2026, 9, 29), date(2026, 9, 30)):
         assert members_on(m, "nifty500", d) == members_on(m2, "nifty500", d)
+
+
+
+def test_membership_mask_includes_open_ended_intervals():
+    from swing.data.universe import membership_mask
+
+    m = pd.DataFrame({"index_name": ["nifty500", "nifty500"], "symbol": ["CUR", "OLD"],
+                      "start_date": ["2020-01-01", "2020-01-01"], "end_date": [np.nan, "2021-01-01"]})
+    dates = pd.bdate_range("2020-06-01", "2021-06-01")
+    mask = membership_mask(m, "nifty500", dates, ["CUR", "OLD", "NEVER"])
+    assert mask["CUR"].all()                                             # NaN end = still a member
+    assert mask.loc[:"2020-12-31", "OLD"].all() and not mask.loc["2021-01-01":, "OLD"].any()
+    assert not mask["NEVER"].any()

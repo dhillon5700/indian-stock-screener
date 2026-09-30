@@ -274,12 +274,14 @@ The variants, date splits and decision rule are in `config.yaml` under `experime
 | long_hold (ATR trail, 60 sessions) | 260 | **11.5%** | **0.36** | −25.7% |
 | wide_3r (3×ATR, 3R, 40 sessions) | 229 | 4.6% | −0.10 | −20.2% |
 | liquid_25cr | 520 | 5.3% | −0.01 | −25.6% |
-| momentum_top50 | 470 | 0.4% | −0.39 | −31.9% |
-| combo_trail | 230 | −3.3% | −0.66 | −45.6% |
-| combo_wide | 128 | −1.9% | −1.13 | −24.7% |
+| momentum_top50 | 490 | 4.3% | −0.09 | −22.3% |
+| combo_trail (long hold + liquidity + momentum filter) | 261 | **13.0%** | **0.45** | −26.9% |
+| combo_wide | 205 | 9.6% | 0.30 | −19.8% |
 | Nifty 50 buy and hold | | 12.9% | 0.40 | −38.4% |
 
-**Verdict: no variant qualified.** The rule chose `long_hold`, but on validation it made −11.6% against the baseline's −10.1% and Nifty's −5.2%. Adding a momentum filter to the swing setups made them worse.
+**Verdict: no variant qualified.** The rule chose `combo_trail`, the best post-tax CAGR among the variants whose Sharpe beat the baseline's. On validation it made −17.8%, against the baseline's −10.1% and Nifty's −5.2%.
+
+*Correction:* the first run used a buggy membership mask that left out current index members, so the momentum ranks were wrong. The mask is fixed and tested, and the experiment was re-run exactly as pre-registered. That changed the pick from `long_hold` to `combo_trail`, but the verdict is the same.
 
 ## Storage layout (git-ignored)
 

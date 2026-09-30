@@ -171,6 +171,8 @@ class Updater:
         if collect["corporate_actions"]:
             self._step(run, "corporate_actions", lambda: self._update_corporate_actions(today))
         missing = stock_detail.get("not_on_yahoo", []) if isinstance(stock_detail, dict) else []
+        if self.cfg["update"]["repair_split_mismatches"]:
+            self._step(run, "split_repairs", self._repair_split_mismatches)
         self._step(run, "bhavcopy_histories", lambda: self._build_from_bhavcopy(missing, latest))
         if collect["results_calendar"]:
             self._step(run, "results_calendar", lambda: self._update_results(today, cal))
@@ -474,10 +476,7 @@ class Updater:
             rows["symbol"] = [canon(s, pd.Timestamp(d).date()) for s, d in zip(rows["symbol"], rows["date"])]
             return rows[rows["symbol"].isin(targets)]
 
-        announced = self.store.query(
-            "SELECT symbol, ex_date, ratio FROM corporate_actions WHERE source='nse_announcement'")
-        announced["symbol"] = [canon(s, pd.Timestamp(d).date() - timedelta(days=1))
-                               for s, d in zip(announced["symbol"], announced["ex_date"])]
+        announced = self._announced_splits()
 
         def actions_loader(sym: str) -> pd.DataFrame:
             return announced[announced["symbol"] == sym]
@@ -491,33 +490,82 @@ class Updater:
                 none.append(sym)
                 continue
             self.store.write_stock(sym, f)
-            self._record_symbol(sym, f, "bhavcopy", False)
+            prev_src = self.store.query("SELECT price_source FROM symbols WHERE symbol = ?", (sym,))
+            src_label = "bhavcopy_repaired" if (not prev_src.empty and prev_src["price_source"].iloc[0] == "bhavcopy_repaired") else "bhavcopy"
+            self._record_symbol(sym, f, src_label, False)
             built.append(sym)
         if none:
             log.warning("%d symbol(s) not on Yahoo and no stored bhavcopy (run --bhavcopy-full): %s",
                         len(none), none[:20])
         return {"built": built, "no_bhavcopy": none}
 
+    def _announced_splits(self) -> pd.DataFrame:
+        """NSE split/bonus announcements with symbols canonicalised to today's symbol."""
+        canon = make_canonicalizer(self._symbol_changes())
+        ann = self.store.query("SELECT symbol, ex_date, ratio FROM corporate_actions "
+                               "WHERE source='nse_announcement' AND kind IN ('split', 'bonus')")
+        ann["symbol"] = [canon(s, pd.Timestamp(d).date() - timedelta(days=1))
+                         for s, d in zip(ann["symbol"], ann["ex_date"])]
+        return ann
+
+    def _repair_split_mismatches(self) -> dict:
+        from swing.data.repair import find_mismatches, try_repair
+
+        tol = float(self.cfg["quality"]["crosscheck_ratio_tolerance"])
+        announced = self._announced_splits()
+        aliases = self._aliases()
+        canon = make_canonicalizer(self._symbol_changes())
+        repaired, refused = {}, {}
+        for sym in sorted(set(announced["symbol"])):
+            frame = self.store.read_stock(sym)
+            if frame is None or frame.empty or not (frame["source"] == "yfinance").all():
+                continue
+            mism = find_mismatches(frame, announced, sym, tol)
+            if not mism:
+                continue
+            rows = self.store.read_bhavcopy(aliases.get(sym, [sym]))
+            if not rows.empty:
+                rows = rows.assign(symbol=[canon(s, pd.Timestamp(d).date()) for s, d in zip(rows["symbol"], rows["date"])])
+                rows = rows[rows["symbol"] == sym]
+            fixed, reason = try_repair(sym, frame, rows, announced, mism, self.cfg)
+            if fixed is None:
+                refused[sym] = reason
+                log.warning("split mismatch in %s not repaired: %s", sym, reason)
+                continue
+            self.store.write_stock(sym, fixed)
+            self._record_symbol(sym, fixed, "bhavcopy_repaired", False)
+            repaired[sym] = reason
+            log.warning("repaired %s: %s", sym, reason)
+        return {"repaired": repaired, "not_repaired": refused}
+
     # ---- reference data
-    def _api_backfill_start(self, table: str, where: str, today: date) -> date:
-        n = self.store.query(f"SELECT COUNT(*) AS n FROM {table} WHERE {where}")["n"].iloc[0]
-        if n == 0:
-            return self.window_start
-        return today - timedelta(days=int(self.cfg["update"]["reference_lookback_days"]))
+    # bump a version when a backfilled dataset gains new content (e.g. demergers added in v2)
+    _BACKFILL_VERSIONS = {"corporate_actions": "v2", "results_calendar": "v1"}
+
+    def _api_backfill_start(self, dataset: str, today: date) -> tuple[date, Optional[str]]:
+        """Full backfill from ``history.start_date`` until it has completed once for this
+        dataset version and window; afterwards only ``reference_lookback_days``."""
+        marker = f"{self._BACKFILL_VERSIONS[dataset]}:{self.window_start}"
+        if self.store.get_meta(f"backfill:{dataset}") != marker:
+            return self.window_start, marker
+        return today - timedelta(days=int(self.cfg["update"]["reference_lookback_days"])), None
 
     def _update_corporate_actions(self, today: date) -> dict:
-        start = self._api_backfill_start("corporate_actions", "source='nse_announcement'", today)
+        start, marker = self._api_backfill_start("corporate_actions", today)
         nse = self.cfg["sources"]["nse"]
         excl = list(self.cfg["update"]["corporate_action_exclude_keywords"])
         n = 0
         for s, e in nse_misc.date_windows(start, today + timedelta(days=60), int(nse["api_window_days"])):
             content = self.http.fetch(nse_misc.api_range_url(nse["urls"]["corporate_actions"], s, e), api=True)
             df = nse_misc.parse_corporate_actions(content, excl)
+            df["ratio"] = df["ratio"].astype(object).where(df["ratio"].notna(), None)
             n += self.store.upsert("corporate_actions", df[ACTION_COLUMNS].to_dict("records"))
+        if marker:
+            self.store.set_meta("backfill:corporate_actions", marker)
         return {"from": str(start), "rows": n}
 
     def _update_results(self, today: date, cal: TradingCalendar) -> dict:
-        start = self._api_backfill_start("results_calendar", "1=1", today)
+        start, marker = self._api_backfill_start("results_calendar", today)
         nse = self.cfg["sources"]["nse"]
         kw = list(self.cfg["update"]["results_purpose_keywords"])
         lead = int(self.cfg["update"]["results_announce_lead_sessions"])
@@ -533,6 +581,8 @@ class Updater:
                 rows.append({"symbol": r.symbol, "meeting_date": r.meeting_date, "purpose": r.purpose,
                              "announced_at": announced, "announced_at_estimated": int(est), "source": "nse_api"})
             n += self.store.upsert("results_calendar", rows)
+        if marker:
+            self.store.set_meta("backfill:results_calendar", marker)
         return {"from": str(start), "rows": n}
 
     def _update_fno_ban(self, cal: TradingCalendar, latest: date, full: bool) -> dict:

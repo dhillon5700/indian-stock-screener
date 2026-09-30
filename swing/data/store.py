@@ -65,6 +65,8 @@ CREATE TABLE IF NOT EXISTS bhavcopy_days (
     date TEXT PRIMARY KEY, format TEXT, n_rows INTEGER, fetched_at TEXT);
 CREATE TABLE IF NOT EXISTS nse_index_days (
     date TEXT PRIMARY KEY, n_rows INTEGER, fetched_at TEXT);
+CREATE TABLE IF NOT EXISTS meta (
+    key TEXT PRIMARY KEY, value TEXT);
 CREATE TABLE IF NOT EXISTS jobs (
     id TEXT PRIMARY KEY, kind TEXT NOT NULL, status TEXT NOT NULL, params_json TEXT,
     created_at TEXT, started_at TEXT, finished_at TEXT, result_json TEXT, error TEXT);
@@ -246,6 +248,13 @@ class Store:
     def holiday_dates(self) -> set[date]:
         df = self.query("SELECT date FROM nse_holidays")
         return {date.fromisoformat(x) for x in df["date"]}
+
+    def get_meta(self, key: str) -> Optional[str]:
+        df = self.query("SELECT value FROM meta WHERE key = ?", (key,))
+        return None if df.empty else str(df["value"].iloc[0])
+
+    def set_meta(self, key: str, value: str) -> None:
+        self.upsert("meta", [{"key": key, "value": value}])
 
     # ---------------------------------------------------------- logs
     def log_update(self, run_id: str, kind: str, started: datetime, finished: datetime,

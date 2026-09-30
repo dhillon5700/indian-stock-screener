@@ -248,3 +248,53 @@ def test_raw_downloads_cached_across_runs(tmp_path):
         conn.execute("DELETE FROM bhavcopy_days")                    # forget what was stored ...
     up.run(UpdateOptions(now=_now("2024-06-28", "21:00")))
     assert t.count("sec_bhavdata_full_") == n                       # ... raw cache still avoids re-downloads
+
+
+def test_reference_backfill_runs_once_then_only_recent(tmp_path):
+    w = World()
+    up, store, t, src = _updater(tmp_path, w)
+    s1 = up.run(UpdateOptions(now=_now("2024-06-28")))
+    assert s1["steps"]["corporate_actions"]["detail"]["from"] == START
+    assert s1["steps"]["results_calendar"]["detail"]["from"] == START
+    s2 = up.run(UpdateOptions(now=_now("2024-06-28", "21:00")))
+    assert s2["steps"]["corporate_actions"]["detail"]["from"] == "2024-05-29"   # reference_lookback_days
+    assert s2["steps"]["results_calendar"]["detail"]["from"] == "2024-05-29"
+
+
+def test_yahoo_split_mismatch_is_repaired_from_bhavcopy(tmp_path):
+    """Yahoo records 2x for a day where NSE announced bonus 1:1 + split 2:1 (4x)."""
+    w = World()
+    up, store, t, src = _updater(tmp_path, w)
+    # the market: a real 4x event on 2024-05-02 (NSE bhavcopy + announcements know it)
+    w.add_split("AAA", "2024-05-02", 4.0)
+    orig_handler = w.handler
+
+    def handler(url):
+        if "corporates-corporateActions" in url:
+            frm = datetime.strptime(url.split("from_date=")[1][:10], "%d-%m-%Y").date()
+            if frm <= date(2024, 5, 2) <= datetime.strptime(url.split("to_date=")[1][:10], "%d-%m-%Y").date():
+                return 200, json.dumps([
+                    {"symbol": "AAA", "subject": "Bonus 1:1", "exDate": "02-May-2024"},
+                    {"symbol": "AAA", "subject": "Face Value Split (Sub-Division) - From Rs 2/- Per Share To Re 1/- Per Share",
+                     "exDate": "02-May-2024"}]).encode()
+            return 200, b"[]"
+        return orig_handler(url)
+
+    up.http = fake_http(up.cfg, FakeTransport(handler=handler))
+    # ...but Yahoo's split column only says 2x (prices themselves correct)
+    yahoo = w.yahoo()
+    f = yahoo.frames["AAA"]
+    f.loc[f["date"] == pd.Timestamp("2024-05-02"), "split_ratio"] = 2.0
+    up.stocks = up.indices = yahoo
+    s = up.run(UpdateOptions(now=_now("2024-06-28"), bhavcopy_full=True))
+    assert list(s["steps"]["split_repairs"]["detail"]["repaired"]) == ["AAA"], s["steps"]["split_repairs"]
+    aaa = store.read_stock("AAA")
+    assert (aaa["source"] == "bhavcopy").all()
+    assert aaa.loc[aaa["date"] == "2024-05-02", "split_ratio"].iloc[0] == 4.0
+    assert aaa.loc[aaa["date"] < "2024-05-02", "adj_factor"].eq(0.25).all()
+    np.testing.assert_allclose(aaa["close"], aaa["raw_close"] * aaa["adj_factor"])
+    assert store.query("SELECT price_source FROM symbols WHERE symbol='AAA'")["price_source"].iloc[0] == "bhavcopy_repaired"
+    # next run: AAA stays on bhavcopy and is not re-fetched from Yahoo
+    yahoo.calls.clear()
+    up.run(UpdateOptions(now=_now("2024-06-28", "21:00")))
+    assert all("AAA" not in c[0] for c in yahoo.calls)

@@ -127,10 +127,11 @@ def test_corporate_action_parser_excludes_preference_bonus():
         {"symbol": "GHI", "subject": "Scheme Of Arrangement - Bonus Ncrps 4:1", "exDate": "05-Aug-2026"},
         {"symbol": "JKL", "subject": "Dividend - Rs 3 Per Share", "exDate": "06-Aug-2026"},
         {"symbol": "MNO", "subject": "Bonus 2:1", "exDate": "-"},
+        {"symbol": "TMPV", "subject": "Demerger", "exDate": "14-Oct-2025"},
     ]
     df = nse_misc.parse_corporate_actions(json.dumps(data).encode(), ["ncrps", "preference"])
-    got = {(r.symbol, r.kind, r.ratio) for r in df.itertuples()}
-    assert got == {("ABC", "bonus", 2.0), ("DEF", "split", 10.0)}
+    got = {(r.symbol, r.kind, None if pd.isna(r.ratio) else r.ratio) for r in df.itertuples()}
+    assert got == {("ABC", "bonus", 2.0), ("DEF", "split", 10.0), ("TMPV", "demerger", None)}
 
 
 def test_fii_dii_parser():

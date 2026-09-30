@@ -54,8 +54,13 @@ def check_frame(
     frame: pd.DataFrame,
     cfg: Config,
     known_action_dates: Optional[set] = None,
+    demerger_dates: Optional[set] = None,
 ) -> list[dict]:
-    """Structural checks on one stored stock frame."""
+    """Structural checks on one stored stock frame.
+
+    A large move on a known demerger ex-date is expected (prices are not adjusted for
+    demergers) and is reported as info; the backtest skips trades spanning it.
+    """
     q = cfg["quality"]
     out: list[dict] = []
     if frame is None or frame.empty:
@@ -84,9 +89,13 @@ def check_frame(
     known = set(pd.to_datetime(list(known_action_dates or [])))
     if "split_ratio" in ordered:
         known |= set(ordered.loc[ordered["split_ratio"].astype(float) != 1.0, "_d"])
+    demergers = set(pd.to_datetime(list(demerger_dates or [])))
     for i in np.flatnonzero((move > float(q["max_daily_move"])).to_numpy()):
         d = ordered["_d"].iloc[i]
-        if d in known:
+        if d in demergers and d not in known:
+            out.append(_issue(symbol, d, "demerger_move", "info",
+                              f"adjusted close moved {move.iloc[i]:.1%} on a demerger ex-date (not price-adjusted)"))
+        elif d in known:
             out.append(_issue(symbol, d, "jump_on_action_date", "error",
                               f"adjusted close moved {move.iloc[i]:.1%} on a split/bonus ex-date (missed adjustment?)"))
         else:
@@ -276,17 +285,34 @@ def run_quality(
     q = cfg["quality"]
     window_start = pd.Timestamp(cfg["history"]["start_date"]).date()
     base = membership[membership["index_name"] == cfg["universe"]["base_index"]]
-    announced = store.query("SELECT symbol, ex_date, ratio FROM corporate_actions WHERE source='nse_announcement'")
+    from swing.data.universe import make_canonicalizer
+
+    canon = make_canonicalizer(store.query("SELECT old_symbol, new_symbol, change_date FROM symbol_changes"))
+
+    def canonical(df: pd.DataFrame) -> pd.DataFrame:
+        if df.empty:
+            return df
+        df = df.copy()
+        df["symbol"] = [canon(s, pd.Timestamp(d).date() - pd.Timedelta(days=1).to_pytimedelta())
+                        for s, d in zip(df["symbol"], df["ex_date"])]
+        return df
+
+    announced = canonical(store.query("SELECT symbol, ex_date, ratio FROM corporate_actions "
+                                      "WHERE source='nse_announcement' AND kind IN ('split', 'bonus')"))
     action_dates: dict[str, set] = {}
     for r in announced.itertuples(index=False):
         action_dates.setdefault(r.symbol, set()).add(r.ex_date)
+    dem = canonical(store.query("SELECT symbol, ex_date FROM corporate_actions WHERE kind = 'demerger'"))
+    demerger_dates: dict[str, set] = {}
+    for r in dem.itertuples(index=False):
+        demerger_dates.setdefault(r.symbol, set()).add(r.ex_date)
 
     issues: list[dict] = []
     frames: dict[str, pd.DataFrame] = {}
     for sym in store.stock_symbols():
         f = store.read_stock(sym)
         frames[sym] = f
-        issues += check_frame(sym, f, cfg, action_dates.get(sym))
+        issues += check_frame(sym, f, cfg, action_dates.get(sym), demerger_dates.get(sym))
         issues += check_missing_sessions(sym, f, base[base["symbol"] == sym], calendar, window_start, latest, cfg)
     for sym in sorted(current_members):
         issues += check_stale(sym, frames.get(sym), calendar, latest, cfg)

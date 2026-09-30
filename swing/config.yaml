@@ -148,6 +148,9 @@ update:
     results_calendar: true
     fno_ban: true
     corporate_actions: true
+  repair_split_mismatches: true      # rebuild Yahoo symbols whose split record contradicts NSE (see data/repair.py)
+  repair_min_coverage: 0.95
+  repair_agreement_tolerance: 0.005
   results_announce_lead_sessions: 5   # when announced_at is unknown, assume LODR minimum notice
   results_purpose_keywords: ["financial result", "audited result", "quarterly result"]
   corporate_action_exclude_keywords: ["ncrps", "preference", "debenture", "warrant"]
@@ -290,6 +293,7 @@ events:
   results_blackout_sessions: 5
   skip_fno_ban: true
   unknown_results_date_policy: allow   # allow | block
+  skip_trades_spanning_demerger: true  # demergers are not price-adjusted; a trade open across one is skipped
 
 costs:
   brokerage_pct: 0.0

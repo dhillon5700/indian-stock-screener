@@ -205,7 +205,8 @@ def parse_board_meetings(content: bytes, keywords: list[str]) -> pd.DataFrame:
 
 # ---------------------------------------------------------------- corporate actions
 def parse_corporate_actions(content: bytes, exclude_keywords: list[str]) -> pd.DataFrame:
-    """Split/bonus announcements as ``(symbol, ex_date, kind, ratio, source, detail)``."""
+    """Split/bonus (ratio) and demerger (no ratio) announcements as
+    ``(symbol, ex_date, kind, ratio, source, detail)``."""
     data = _json(content, "corporates-corporateActions")
     if not isinstance(data, list):
         raise NSEFormatError(f"corporates-corporateActions: expected a list, got {type(data).__name__}")
@@ -219,6 +220,8 @@ def parse_corporate_actions(content: bytes, exclude_keywords: list[str]) -> pd.D
         if any(k in subject.lower() for k in excl):
             continue
         actions = parse_action_subject(subject)
+        if not actions and "demerger" in subject.lower():
+            actions = [("demerger", float("nan"))]    # recorded for event filters; never used to adjust
         if not actions or str(item["exDate"]).strip() in {"", "-"}:
             continue
         ex = _nse_date(item["exDate"], "corporate action")

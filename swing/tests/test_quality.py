@@ -55,6 +55,13 @@ def test_jump_without_action_is_warning_with_action_is_error(cfg):
     assert _checks(check_frame("AAA", f, cfg)) == {("jump_on_action_date", "error")}
 
 
+def test_move_on_demerger_date_is_info(cfg):
+    f = _frame()
+    f.loc[20:, ["open", "high", "low", "close"]] *= 0.6
+    ex = str(f.loc[20, "date"].date())
+    assert _checks(check_frame("AAA", f, cfg, None, {ex})) == {("demerger_move", "info")}
+
+
 def test_missing_sessions_inside_membership_window(cfg):
     days = business_days("2024-01-01", "2024-03-29")
     cal = TradingCalendar([d.date() for d in days], [], time(16, 30))

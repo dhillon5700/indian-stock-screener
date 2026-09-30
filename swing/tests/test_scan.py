@@ -157,3 +157,23 @@ def test_backtest_runs_and_is_served(world, monkeypatch):
         html = c.get(f"/backtest/{out['run_id']}", params={"format": "html"})
         assert html.status_code == 200 and DISCLAIMER in html.text and "data:image/png;base64" in html.text
         assert c.get("/backtest/nope").status_code == 404
+
+
+def test_momentum_runs_and_is_served(world):
+    cfg, store, d, membership = world
+    cfg2 = cfg.with_overrides({"momentum.start_date": "2023-06-01", "momentum.min_history_sessions": 60,
+                               "momentum.lookback_months": [1, 2], "momentum.lookback_weights": {"m1": 0.5, "m2": 0.5},
+                               "momentum.volatility_sessions": 40})
+    from swing.tests.fakes import FakeTransport, fake_http
+
+    def factory():
+        return services.Context(cfg2, Store(cfg2), fake_http(cfg2, FakeTransport()), None, None,
+                                clock=lambda: pd.Timestamp(f"{d} 18:00", tz="Asia/Kolkata").to_pydatetime())
+    with TestClient(create_api(factory)) as c:
+        assert c.get("/momentum").status_code == 409                        # no run yet
+        out = services.momentum(factory(), True)
+        assert out["disclaimer"] == DISCLAIMER and "cagr" in out["post_tax"]
+        got = c.get("/momentum").json()
+        assert got["run_id"] == out["run_id"]
+        html = c.get("/momentum", params={"format": "html"})
+        assert html.status_code == 200 and DISCLAIMER in html.text

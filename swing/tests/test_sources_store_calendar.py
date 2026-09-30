@@ -159,3 +159,8 @@ def test_latest_completed_session_respects_1630_rule():
     assert cal.latest_completed_session(datetime(2024, 4, 10, 15, 0, tzinfo=IST)) == date(2024, 4, 9)
     assert cal.latest_completed_session(datetime(2024, 4, 10, 16, 30, tzinfo=IST)) == wed
     assert cal.latest_completed_session(datetime(2024, 4, 13, 10, 0, tzinfo=IST)) == date(2024, 4, 12)
+
+
+def test_yfinance_empty_result_is_not_an_outage(cfg):
+    src = YFinanceSource(cfg, downloader=lambda **kw: pd.DataFrame(), sleep=lambda s: None)
+    assert src.fetch_ohlcv(["DELISTED"], date(2024, 1, 1), date(2024, 1, 5)) == {}

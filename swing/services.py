@@ -187,3 +187,16 @@ def backtest_result(ctx: Context, run_id: str) -> Optional[dict]:
 
     r = load_run(ctx.store, run_id)
     return None if r is None else _wrap(r["summary"] | {"report_path": r["path"] + "/report.html"})
+
+
+# ---------------------------------------------------------------- Phase 4
+def momentum(ctx: Context, run: bool = False, start: Optional[date] = None, end: Optional[date] = None) -> dict:
+    """Latest momentum benchmark results (``run=True`` computes a new run first)."""
+    from swing.momentum.runner import latest_momentum, run_momentum
+
+    if run:
+        return _wrap(run_momentum(ctx.store, ctx.cfg, start, end))
+    got = latest_momentum(ctx.store)
+    if got is None:
+        raise NotReadyError("no momentum run yet: run `python -m swing.main momentum` or POST /swing/momentum")
+    return _wrap(got)

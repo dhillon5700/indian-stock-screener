@@ -12,7 +12,7 @@ from datetime import date
 
 from swing import DISCLAIMER
 
-_LATER = { "momentum": 4, "train": 5, "evaluate": 5,
+_LATER = {"train": 5, "evaluate": 5,
     "daily": 6, "analyze": 6, "paper": 7,
 }
 
@@ -50,6 +50,9 @@ def main(argv: list[str] | None = None) -> int:
     un = sub.add_parser("universe", help="point-in-time Nifty 500")
     un.add_argument("--date", type=date.fromisoformat)
     sub.add_parser("quality", help="latest data quality report")
+    mo = sub.add_parser("momentum", help="momentum benchmark vs swing and NSE factor indices")
+    mo.add_argument("--start", type=date.fromisoformat)
+    mo.add_argument("--end", type=date.fromisoformat)
     bt = sub.add_parser("backtest", help="rule-based backtest grid (exit variants x stops x regime)")
     bt.add_argument("--variant", help="comma-separated exit variants (default: all)")
     bt.add_argument("--stop", help="atr,structure (default: both)")
@@ -98,6 +101,23 @@ def main(argv: list[str] | None = None) -> int:
                     print(f"  {m['symbol']:<14} {m['cap_bucket']:<9} {m['sector']}")
                 if out["count"] > 20:
                     print(f"  ... {out['count'] - 20} more (use --json)")
+            return 0
+        if args.command == "momentum":
+            out = services.momentum(ctx, True, args.start, args.end)
+            _print(out, args.json)
+            if not args.json:
+                p, q = out["post_tax"], out["pre_tax"]
+                print(f"momentum {out['run_id']}  {out['period']['start']} .. {out['period']['end']}")
+                print(f"  CAGR pre-tax {100 * q['cagr']:.1f}%  post-tax {100 * p['cagr']:.1f}%  avg month "
+                      f"{100 * p['avg_monthly_return']:.2f}%  maxDD {100 * p['max_drawdown']:.1f}%  Sharpe {p['sharpe']:.2f}")
+                sw = out["swing_comparison"]
+                if sw:
+                    print(f"  swing best {sw['best']['variant']}: CAGR post-tax {100 * sw['best']['cagr_post_tax']:.1f}%")
+                for k, b in out["benchmarks"].items():
+                    print(f"  {k:<32} CAGR {100 * b['cagr']:.1f}%  maxDD {100 * b['max_drawdown']:.1f}%")
+                for k, c in out["correlation_with_nse_indices"].items():
+                    print(f"  correlation with {k}: {c['monthly_return_correlation']:.2f} over {c['months']} months")
+                print(f"  yearly (post-tax): { {k: round(100 * v, 1) for k, v in p['yearly_returns'].items()} }")
             return 0
         if args.command == "backtest":
             out = services.backtest(

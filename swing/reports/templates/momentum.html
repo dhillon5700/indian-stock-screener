@@ -1,0 +1,32 @@
+{% extends "base.html" %}
+{% block title %}Momentum{% endblock %}
+{% block heading %}Momentum benchmark {{ data.run_id }} ({{ data.period.start }} to {{ data.period.end }}){% endblock %}
+{% block content %}
+{% set p = data.post_tax %}{% set q = data.pre_tax %}
+<div class="card"><div class="grid">
+  <div class="stat"><span class="muted">CAGR post-tax</span><b>{{ p.cagr|pct }}</b></div>
+  <div class="stat"><span class="muted">CAGR pre-tax</span><b>{{ q.cagr|pct }}</b></div>
+  <div class="stat"><span class="muted">Avg month post-tax</span><b>{{ p.avg_monthly_return|pct(2) }}</b></div>
+  <div class="stat"><span class="muted">Max drawdown</span><b class="err">{{ p.max_drawdown|pct }}</b></div>
+  <div class="stat"><span class="muted">Sharpe</span><b>{{ p.sharpe|num }}</b></div>
+  <div class="stat"><span class="muted">Positive months</span><b>{{ p.pct_positive_months|pct(0) }}</b></div>
+  <div class="stat"><span class="muted">Buys per year</span><b>{{ q.trade_stats.buys_per_year|num(0) }}</b></div>
+  <div class="stat"><span class="muted">Avg holding</span><b>{{ q.trade_stats.avg_holding_days|num(0) }} days</b></div>
+</div>
+{% if p.flags %}<p class="err">{{ p.flags|join("; ") }}</p>{% endif %}</div>
+<div class="card"><img alt="equity" style="max-width:100%" src="data:image/png;base64,{{ chart }}"></div>
+<div class="card table-wrap"><h2 style="margin-top:0;font-size:1.1rem">Head to head</h2>
+<table><tr><th>Strategy</th><th>CAGR</th><th>Max DD</th><th>Sharpe</th><th>Avg month</th></tr>
+<tr style="font-weight:700"><td>Momentum (post-tax)</td><td>{{ p.cagr|pct }}</td><td>{{ p.max_drawdown|pct }}</td><td>{{ p.sharpe|num }}</td><td>{{ p.avg_monthly_return|pct(2) }}</td></tr>
+{% if data.swing_comparison %}{% set s = data.swing_comparison %}
+<tr><td>Swing best: {{ s.best.variant }} (post-tax)</td><td>{{ s.best.cagr_post_tax|pct }}</td><td>{{ s.best.max_drawdown|pct }}</td><td>{{ s.best.sharpe|num }}</td><td>{{ s.best.avg_month_post_tax|pct(2) }}</td></tr>
+<tr><td>Swing headline: {{ s.headline.variant }} (post-tax)</td><td>{{ s.headline.cagr_post_tax|pct }}</td><td>{{ s.headline.max_drawdown|pct }}</td><td>{{ s.headline.sharpe|num }}</td><td>{{ s.headline.avg_month_post_tax|pct(2) }}</td></tr>{% endif %}
+{% for k, b in data.benchmarks | dictsort %}<tr><td>{{ k }}</td><td>{{ b.cagr|pct }}</td><td>{{ b.max_drawdown|pct }}</td><td>{{ b.sharpe|num }}</td><td>{{ b.avg_monthly_return|pct(2) }}</td></tr>{% endfor %}
+</table>
+<p class="muted">Monthly-return correlation with NSE indices: {% for k, c in data.correlation_with_nse_indices | dictsort %}{{ k }} {{ c.monthly_return_correlation|num }} ({{ c.months }} months){% if not loop.last %}; {% endif %}{% endfor %}</p></div>
+<div class="card table-wrap"><h2 style="margin-top:0;font-size:1.1rem">Calendar years (post-tax)</h2>
+<table><tr>{% for y in p.yearly_returns %}<th>{{ y }}</th>{% endfor %}</tr>
+<tr>{% for y, v in p.yearly_returns.items() %}<td>{{ v|pct }}</td>{% endfor %}</tr></table></div>
+<div class="card"><h2 style="margin-top:0;font-size:1.1rem">Rules</h2><p>{{ data.rules }}</p>
+<ul>{% for n in data.notes %}<li>{{ n }}</li>{% endfor %}</ul></div>
+{% endblock %}

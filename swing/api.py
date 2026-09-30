@@ -110,6 +110,24 @@ def create_api(context_factory: Callable[[], services.Context] = services.build_
             return HTMLResponse(_P(data["report_path"]).read_text(encoding="utf-8"))
         return data
 
+    @api.post("/momentum")
+    def momentum_run(start: Optional[date] = None, end: Optional[date] = None):
+        job_id = jobs.submit("momentum", lambda: services.momentum(ctx, True, start, end), {"start": start, "end": end})
+        return JSONResponse(status_code=202, content={"disclaimer": DISCLAIMER, "job_id": job_id,
+                                                      "status_url": f"jobs/{job_id}"})
+
+    @api.get("/momentum")
+    def momentum_get(format: str = "json"):
+        try:
+            data = services.momentum(ctx)
+        except services.NotReadyError as exc:
+            return not_ready(exc)
+        if format == "html":
+            from pathlib import Path as _P
+
+            return HTMLResponse(_P(data["report_path"]).read_text(encoding="utf-8"))
+        return data
+
     @api.get("/scan")
     def scan(request: Request, date_: Optional[date] = Query(default=None, alias="date"), format: str = "json"):
         try:

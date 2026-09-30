@@ -106,7 +106,10 @@ class YFinanceSource(DataSource):
 
     # ------------------------------------------------------------------
     def _download_with_retry(self, tickers: list[str], start: date, end: date) -> pd.DataFrame:
+        """Empty data after retries returns an empty frame; only repeated exceptions set
+        ``self._last_batch_error`` (a real outage)."""
         last_exc: Optional[Exception] = None
+        self._last_batch_error = False
         for attempt in range(self._retries + 1):
             try:
                 raw = self._download(
@@ -130,19 +133,20 @@ class YFinanceSource(DataSource):
                 log.info("yfinance batch of %d failed (%s); retry in %.0fs", len(tickers), last_exc, wait)
                 self._sleep(wait)
         log.warning("yfinance batch failed after retries: %s", last_exc)
+        self._last_batch_error = not isinstance(last_exc, SourceError)
         return pd.DataFrame()
 
     def fetch_ohlcv(self, symbols: list[str], start: date, end: date) -> dict[str, pd.DataFrame]:
         out: dict[str, pd.DataFrame] = {}
         if not symbols:
             return out
-        batches_ok = 0
+        batches, errored = 0, 0
         for i in range(0, len(symbols), self._batch):
             batch = symbols[i : i + self._batch]
             tickers = [to_yahoo(s, self._suffix) for s in batch]
             raw = self._download_with_retry(tickers, start, end)
-            if not raw.empty:
-                batches_ok += 1
+            batches += 1
+            errored += int(raw.empty and self._last_batch_error)
             per = _split_by_ticker(raw, tickers)
             for sym, t in zip(batch, tickers):
                 frame = normalize_yahoo_frame(per.get(t))
@@ -150,8 +154,8 @@ class YFinanceSource(DataSource):
                     out[sym] = frame
             if i + self._batch < len(symbols):
                 self._sleep(self._pause)
-        if batches_ok == 0:
-            raise SourceError(f"yfinance returned no data for {len(symbols)} symbols")
+        if batches and errored == batches:
+            raise SourceError(f"yfinance failed (network/errors) for all {len(symbols)} symbols")
         return out
 
     def fetch_index(self, name: str, start: date, end: date) -> pd.DataFrame:

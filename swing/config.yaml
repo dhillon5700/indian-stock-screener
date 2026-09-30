@@ -91,6 +91,9 @@ sources:
     nifty_media:       {primary: nse, yahoo: null, nse_name: "Nifty Media"}
     nifty_infra:       {primary: nse, yahoo: null, nse_name: "Nifty Infrastructure"}
     nifty_fin_service: {primary: nse, yahoo: null, nse_name: "Nifty Financial Services"}
+    # factor indices (comparison only; NSE price indices, no costs)
+    nifty200_momentum30: {primary: nse, yahoo: null, nse_name: "Nifty200 Momentum 30"}
+    nifty_alpha50:       {primary: nse, yahoo: null, nse_name: "Nifty Alpha 50"}
   sector_index_map:               # NSE "Industry" (constituent list) -> sector index key
     "Financial Services": nifty_fin_service
     "Information Technology": nifty_it
@@ -331,6 +334,9 @@ tax:
   surcharge_and_cess: false
   benchmark_ltcg_rate: 0.125      # Nifty B&H and the 13% fund, applied on exit
   benchmark_ltcg_exemption: 125000
+  ltcg_rate: 0.125                # strategies holding > ltcg_holding_days (momentum)
+  ltcg_exemption_per_fy: 125000
+  ltcg_holding_days: 365
 
 benchmarks:
   nifty_buy_hold: {index: nifty50, apply_costs: true}
@@ -353,6 +359,11 @@ momentum:
   exit_rank_below: 50
   min_avg_turnover_cr: 10
   weighting: equal
+  rebalance_existing_to_equal: false  # true = trim/top-up holdings to equal weight each month (more turnover)
+  min_history_sessions: 273           # 12 months + the skipped month
+  exit_on_index_removal: true
+  start_date: 2020-01-01
+  reference_indices: [nifty200_momentum30, nifty_alpha50]   # NSE factor indices shown for comparison
 
 # --------------------------------------------------------------- Phase 5: ML
 ml:

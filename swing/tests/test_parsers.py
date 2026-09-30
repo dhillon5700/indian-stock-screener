@@ -1,6 +1,7 @@
 """Bhavcopy (all three formats) and NSE reference-data parsers."""
 from __future__ import annotations
 
+import io
 import json
 from datetime import date
 
@@ -153,3 +154,13 @@ def test_index_close_all_parser():
     assert vix["close"] == 12.5 and pd.isna(vix["open"])                   # "-" -> NaN
     with pytest.raises(nse_misc.NSEFormatError):
         nse_misc.parse_index_close_all(b"Index,Date\nx,y\n")
+
+
+def test_full_format_served_as_excel(tmp_path):
+    df = pd.read_csv(io.BytesIO(bhav_full_csv(D, ROWS)), dtype=str)
+    df.columns = [c if i == 0 else " " + c.strip() for i, c in enumerate(df.columns)]   # NSE's leading spaces
+    p = tmp_path / "b.xlsx"
+    df.to_excel(p, index=False)
+    got = parse_bhavcopy(p.read_bytes(), keep_series=["EQ"])
+    assert got["symbol"].tolist() == ["RELIANCE", "M&M"] and got.iloc[0]["deliv_pct"] == 60.0
+    assert got.iloc[0]["date"] == pd.Timestamp(D)

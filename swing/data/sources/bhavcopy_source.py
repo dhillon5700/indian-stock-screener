@@ -58,14 +58,23 @@ class BhavcopyFormatError(ValueError):
 
 # ---------------------------------------------------------------- parsing
 def _read_csv_bytes(content: bytes) -> pd.DataFrame:
+    """CSV, zipped CSV, or an Excel workbook (NSE served sec_bhavdata_full_08082022 as .xlsx)."""
+    is_xlsx = False
     if content[:2] == b"PK":
         with zipfile.ZipFile(io.BytesIO(content)) as zf:
-            names = [n for n in zf.namelist() if n.lower().endswith(".csv")]
-            if len(names) != 1:
-                raise BhavcopyFormatError(f"expected one CSV in zip, found {zf.namelist()}")
-            content = zf.read(names[0])
+            names = zf.namelist()
+            if "xl/workbook.xml" in names:
+                is_xlsx = True
+            else:
+                csvs = [n for n in names if n.lower().endswith(".csv")]
+                if len(csvs) != 1:
+                    raise BhavcopyFormatError(f"expected one CSV in zip, found {names}")
+                content = zf.read(csvs[0])
     try:
-        df = pd.read_csv(io.BytesIO(content), dtype=str, skipinitialspace=True)
+        if is_xlsx:
+            df = pd.read_excel(io.BytesIO(content), dtype=str)
+        else:
+            df = pd.read_csv(io.BytesIO(content), dtype=str, skipinitialspace=True)
     except Exception as exc:
         raise BhavcopyFormatError(f"unreadable bhavcopy CSV: {exc}") from exc
     df.columns = [str(c).strip() for c in df.columns]
@@ -90,13 +99,23 @@ def _num(s: pd.Series) -> pd.Series:
     return pd.to_numeric(s.replace({"-": np.nan, "": np.nan}), errors="coerce")
 
 
+def _parse_dates(s: pd.Series, fmt: str) -> pd.Series:
+    """Dates in the documented format; Excel files may carry ISO datetimes instead."""
+    out = pd.to_datetime(s, format=fmt, errors="coerce")
+    if out.isna().any():
+        out = out.fillna(pd.to_datetime(s[out.isna()], format="ISO8601", errors="coerce"))
+    if out.isna().any():
+        raise BhavcopyFormatError(f"unparseable dates, e.g. {s[out.isna()].head(3).tolist()}")
+    return out
+
+
 def parse_bhavcopy(content: bytes, keep_series: Optional[Iterable[str]] = None) -> pd.DataFrame:
     """Parse any supported bhavcopy file into the normalised ``BHAV_COLUMNS`` frame."""
     raw = _read_csv_bytes(content)
     fmt = detect_format(raw.columns)
     if fmt == "full":
         out = pd.DataFrame({
-            "date": pd.to_datetime(raw["DATE1"], format="%d-%b-%Y"),
+            "date": _parse_dates(raw["DATE1"], "%d-%b-%Y"),
             "symbol": raw["SYMBOL"],
             "series": raw["SERIES"],
             "open": _num(raw["OPEN_PRICE"]),
@@ -152,7 +171,7 @@ def parse_bhavcopy(content: bytes, keep_series: Optional[Iterable[str]] = None) 
     if keep_series is not None:
         out = out[out["series"].isin(list(keep_series))]
     out = out.dropna(subset=["close"]).reset_index(drop=True)
-    out["date"] = out["date"].dt.normalize()
+    out["date"] = out["date"].dt.normalize().astype("datetime64[ns]")
     return out[BHAV_COLUMNS]
 
 

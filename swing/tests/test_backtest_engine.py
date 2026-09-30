@@ -175,3 +175,14 @@ def test_simulate_signal_triple_barrier():
     assert simulate_signal(o, h, l2, c, 1, 100.0, 96.0, 108.0, 20)["exit_reason"] == "stop"     # same bar: stop first
     r = simulate_signal(o, h, l, c, 1, 100.0, 90.0, 120.0, 2)
     assert r["exit_reason"] == "time_stop" and r["label"] == 0 and r["exit_price"] == 108.0
+
+
+def test_ev_ranking_and_thresholds(cfg):
+    b = bars([FLAT, FLAT, (101, 109, 100, 108)])
+    sigs = [dict(signal("LOW", 0, sector="a"), p_win=0.30, ev_pct=-0.01),
+            dict(signal("MID", 0, sector="b"), p_win=0.50, ev_pct=0.02),
+            dict(signal("TOP", 0, sector="c"), p_win=0.60, ev_pct=0.04)]
+    v = Variant("fixed_2r", 2.0, None, [], "atr", True, rank_by="ev", min_probability=0.45, min_ev_pct=0.005,
+                top_n_per_day=1)
+    r = run(cfg, data({s: b for s in ("LOW", "MID", "TOP")}, sigs), v)
+    assert list(r["trades"]["symbol"]) == ["TOP"] and r["skips"]["below_ml_thresholds"] == 1

@@ -52,9 +52,11 @@ def equity_stats(eq: pd.DataFrame, cfg: Config, capital: float) -> dict:
     rf = float(m["risk_free_rate"]) / float(m["sessions_per_year"])
     ex = daily - rf
     ann = np.sqrt(float(m["sessions_per_year"]))
-    sharpe = float(ex.mean() / ex.std() * ann) if ex.std() > 0 else float("nan")
+    flat = daily.std() < 1e-12                                # no exposure at all (e.g. regime filter all period)
+    sharpe = float(ex.mean() / ex.std() * ann) if ex.std() > 0 and not flat else float("nan")
     downside = ex[ex < 0]
-    sortino = float(ex.mean() / downside.std() * ann) if len(downside) > 1 and downside.std() > 0 else float("nan")
+    sortino = (float(ex.mean() / downside.std() * ann)
+               if len(downside) > 1 and downside.std() > 0 and not flat else float("nan"))
     dd = s / s.cummax() - 1
     me = s.iloc[1:].resample("ME").last()
     monthly = me.pct_change()

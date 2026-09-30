@@ -208,3 +208,21 @@ def experiment(ctx: Context, name: str) -> dict:
     from swing.backtest.experiments import run_experiment
 
     return _wrap(run_experiment(ctx.store, ctx.cfg, name))
+
+
+# ---------------------------------------------------------------- Phase 5
+def train(ctx: Context, force_holdout: bool = False) -> dict:
+    """Walk-forward evaluation, pre-registered decision, final model + one holdout evaluation."""
+    from swing.models.train import train_and_evaluate
+
+    done = ctx.store.get_meta("ml_holdout_evaluated")
+    if done and not force_holdout:
+        raise NotReadyError(f"the holdout was already evaluated on {done}; re-running would reuse it. "
+                            "Pass force_holdout=True (CLI: --force-holdout) only if you accept that.")
+    return _wrap(train_and_evaluate(ctx.store, ctx.cfg))
+
+
+def models(ctx: Context) -> dict:
+    from swing.models.registry import list_models
+
+    return _wrap({"models": list_models(ctx.store)})

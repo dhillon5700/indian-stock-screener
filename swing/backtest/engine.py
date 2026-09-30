@@ -48,6 +48,11 @@ class Variant:
     min_turnover_cr: Optional[float] = None
     momentum_rank_max: Optional[int] = None
     tag: Optional[str] = None
+    # ML selection: rank by expected value (signals need p_win / ev_pct), with thresholds
+    rank_by: str = "priority"
+    min_probability: Optional[float] = None
+    min_ev_pct: Optional[float] = None
+    top_n_per_day: Optional[int] = None
 
     @property
     def label(self) -> str:
@@ -218,9 +223,20 @@ class Backtester:
             # 1b. entries at the open from yesterday's signals
             if prev_session is not None:
                 cands = sig_by_day.get(pd.Timestamp(prev_session))
-                if cands is not None and len(cands):
+                if cands is not None and len(cands) and self.v.rank_by == "ev":
+                    ok = cands["p_win"].notna()
+                    if self.v.min_probability is not None:
+                        ok &= cands["p_win"] >= self.v.min_probability
+                    if self.v.min_ev_pct is not None:
+                        ok &= cands["ev_pct"] >= self.v.min_ev_pct
+                    skips["below_ml_thresholds"] = skips.get("below_ml_thresholds", 0) + int((~ok).sum())
+                    cands = cands[ok].sort_values("ev_pct", ascending=False)
+                    if self.v.top_n_per_day is not None:
+                        cands = cands.head(self.v.top_n_per_day)
+                elif cands is not None and len(cands):
                     cands = cands.assign(_p=cands["setup"].map(self.prio).fillna(99)).sort_values(
                         ["_p", "rs_rank"], ascending=[True, False])
+                if cands is not None and len(cands):
                     regime = self._regime(pd.Timestamp(prev_session))
                     for c in cands.itertuples(index=False):
                         if c.symbol in positions:

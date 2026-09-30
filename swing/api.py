@@ -128,6 +128,16 @@ def create_api(context_factory: Callable[[], services.Context] = services.build_
             return HTMLResponse(_P(data["report_path"]).read_text(encoding="utf-8"))
         return data
 
+    @api.post("/train")
+    def train_run(force_holdout: bool = False):
+        job_id = jobs.submit("train", lambda: services.train(ctx, force_holdout), {"force_holdout": force_holdout})
+        return JSONResponse(status_code=202, content={"disclaimer": DISCLAIMER, "job_id": job_id,
+                                                      "status_url": f"jobs/{job_id}"})
+
+    @api.get("/models")
+    def models_list():
+        return services.models(ctx)
+
     @api.get("/scan")
     def scan(request: Request, date_: Optional[date] = Query(default=None, alias="date"), format: str = "json"):
         try:

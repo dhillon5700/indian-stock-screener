@@ -12,7 +12,7 @@ from datetime import date
 
 from swing import DISCLAIMER
 
-_LATER = {"train": 5, "evaluate": 5,
+_LATER = {
     "daily": 6, "analyze": 6, "paper": 7,
 }
 
@@ -50,6 +50,10 @@ def main(argv: list[str] | None = None) -> int:
     un = sub.add_parser("universe", help="point-in-time Nifty 500")
     un.add_argument("--date", type=date.fromisoformat)
     sub.add_parser("quality", help="latest data quality report")
+    tr = sub.add_parser("train", help="walk-forward ML evaluation, decision rule, final model, one holdout look")
+    tr.add_argument("--force-holdout", action="store_true", help="re-run even though the holdout was already used")
+    sub.add_parser("evaluate", help="show the latest ML evaluation and the model registry")
+    sub.add_parser("models", help="list registered models")
     mo = sub.add_parser("momentum", help="momentum benchmark vs swing and NSE factor indices")
     mo.add_argument("--start", type=date.fromisoformat)
     mo.add_argument("--end", type=date.fromisoformat)
@@ -102,6 +106,34 @@ def main(argv: list[str] | None = None) -> int:
                     print(f"  {m['symbol']:<14} {m['cap_bucket']:<9} {m['sector']}")
                 if out["count"] > 20:
                     print(f"  ... {out['count'] - 20} more (use --json)")
+            return 0
+        if args.command == "train":
+            out = services.train(ctx, args.force_holdout)
+            _print(out, args.json)
+            if not args.json:
+                e, d = out["evaluation"], out["decision"]
+                print(f"ML run {out['run_id']}  model {out['model_version']}  dataset {out['dataset']}")
+                for m in ("p_lgbm", "p_logit"):
+                    print(f"  {m:<8} pooled AUC {e[m]['auc_pooled']:.3f}  by fold "
+                          f"{ {k: round(v, 3) for k, v in e[m]['auc_by_fold'].items()} }  Brier {e[m]['brier']:.4f}")
+                p = out["portfolios_oos"]
+                for k in ("rules_only", "rules_plus_ml", "momentum"):
+                    print(f"  OOS {k:<14} CAGR post-tax {100 * (p[k]['cagr_post_tax'] or 0):.1f}%  Sharpe {p[k]['sharpe'] or 0:.2f}")
+                print(f"  top SHAP: {[n for n, _ in out['shap_top'][:8]]}")
+                print(f"  DECISION: {d}")
+                h = out["holdout"]
+                print(f"  HOLDOUT (once): rows {h['rows']}  AUC {h.get('auc', float('nan')):.3f}  "
+                      f"portfolios { {k: round(100 * (v['cagr_post_tax'] or 0), 1) for k, v in h.get('portfolios', {}).items()} }")
+                print(f"  report: {out['report_path']}")
+            return 0
+        if args.command in ("evaluate", "models"):
+            out = services.models(ctx)
+            _print(out, args.json)
+            if not args.json:
+                for mdl in out["models"]:
+                    md = mdl["metadata"]
+                    print(f"  {mdl['version']:<14} {mdl['status']:<10} trained through {md.get('trained_through')}  "
+                          f"OOS AUC {md.get('oos_auc_pooled', float('nan')):.3f}  decision {md.get('decision', {}).get('verdict')}")
             return 0
         if args.command == "momentum":
             out = services.momentum(ctx, True, args.start, args.end)

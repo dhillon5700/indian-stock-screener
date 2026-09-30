@@ -10,7 +10,7 @@ This module lives inside Stock Screener. All of its code is in `swing/` and its 
 | 2. Indicators and setup scanner | built |
 | 3. Rule-based backtest | built |
 | 4. Momentum benchmark | built |
-| 5. ML layer | not started |
+| 5. ML layer | built (verdict: not accepted) |
 | 6. Daily pipeline, single-stock analysis | not started |
 | 7. Tracking and retraining | not started |
 
@@ -36,6 +36,8 @@ python -m swing.main scan [--date 2024-03-15]      # setups on a date (default: 
 python -m swing.main backtest [--variant fixed_2r] [--stop atr] [--regime on]   # rule-based backtest grid
 python -m swing.main backtest --experiment swing_cost_aware_v1                  # a pre-registered experiment
 python -m swing.main momentum                                                   # momentum benchmark
+python -m swing.main train                                                      # Phase 5 walk-forward + decision + final model
+python -m swing.main models                                                     # model registry
 ```
 
 `serve` uses Streamlit's ASGI `App` to mount the API at `/swing` next to the unchanged `ui/app.py`. `App` is experimental in Streamlit. If a future release drops it, run the two servers separately: `streamlit run ui/app.py` and `uvicorn swing.api:app --port 8502`.
@@ -52,6 +54,8 @@ All endpoints return JSON. Add `?format=html` to get a mobile-friendly page. Eve
 | GET | `/swing/universe?date=YYYY-MM-DD` | Point-in-time Nifty 500, with cap bucket and sector |
 | GET | `/swing/scan?date=YYYY-MM-DD` | Setups that pass the trend filter on that date, with stops, targets, RS rank and event notes |
 | POST | `/swing/backtest?variant=&stop=&regime=&start=&end=` | Starts the backtest grid (or part of it) as a background job |
+| POST | `/swing/train` | Runs Phase 5 as a job: walk-forward evaluation, the pre-registered decision, the final model and one holdout evaluation |
+| GET | `/swing/models` | Model registry: versions, status and metadata |
 | POST / GET | `/swing/momentum` | Runs the momentum benchmark as a job (POST), or returns the latest result, JSON or `?format=html` (GET) |
 | GET | `/swing/backtest`, `/swing/backtest/{run_id}` | Lists runs, or returns one run's summary (`?format=html` returns the full report) |
 | GET | `/swing/` | Module home |
@@ -282,6 +286,30 @@ The variants, date splits and decision rule are in `config.yaml` under `experime
 **Verdict: no variant qualified.** The rule chose `combo_trail`, the best post-tax CAGR among the variants whose Sharpe beat the baseline's. On validation it made −17.8%, against the baseline's −10.1% and Nifty's −5.2%.
 
 *Correction:* the first run used a buggy membership mask that left out current index members, so the momentum ranks were wrong. The mask is fixed and tested, and the experiment was re-run exactly as pre-registered. That changed the pick from `long_hold` to `combo_trail`, but the verdict is the same.
+
+## ML layer (Phase 5)
+
+The plan was pre-registered in `ml.walk_forward` and `ml.decision_rule` and committed (5805d8d) before any model was trained.
+
+- **Examples:** 36,951 scanner signals; 22.4% hit the 2R target before the stop.
+- **Label:** triple barrier, using the ATR stop, a 2R target and 20 sessions. Signals whose label window runs past the data are dropped.
+- **Features (42):** everything known at the signal close (`models/features.py`). Anything decided on the entry day is excluded. `tests/test_features.py` cuts every input at a date and proves earlier features don't change.
+- **Validation:**
+  - walk-forward with an expanding window and yearly test folds 2022–2026Q1;
+  - a 40-session purge and embargo between training and test;
+  - hyperparameters tuned only on the training part, with time-ordered inner folds;
+  - probabilities calibrated on the last 20% of each training window;
+  - LightGBM compared with logistic regression through the identical pipeline;
+  - LightGBM quantile regressions for the maximum favourable and adverse excursions, in ATR.
+- **Out-of-sample AUC:** LightGBM 0.481, logistic 0.494 (pooled). By fold, LightGBM ranged 0.48–0.61. **Neither model has usable skill.**
+- **SHAP:** the top drivers are market-wide (breadth, VIX, Nifty's trend). The model mostly guesses *when* setups work, not *which* stocks.
+- **Out-of-sample portfolios, 2022-01-01 to 2026-03-31, post-tax:**
+  - rules-only: -5.5% CAGR (Sharpe -0.75);
+  - rules + ML: 1.1% (Sharpe -1.40);
+  - momentum: 7.8% (Sharpe 0.17).
+- **Verdict (pre-registered rule): ML does not beat rules-only after costs.** All three conditions failed: AUC vs logistic, calibration, and the portfolio.
+- **Holdout (2026-04 onward), evaluated once:** AUC 0.490. Nifty stayed below its 200-day average for the whole period, so the regime filter blocked every swing trade in both swing portfolios. Momentum made 29.4% annualised.
+- **Registry:** the final model is registered as `v1_20260930` with status `candidate`, not champion, because of the verdict. `train` refuses to run again once the holdout has been used, unless `--force-holdout` is given.
 
 ## Storage layout (git-ignored)
 

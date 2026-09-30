@@ -231,6 +231,9 @@ setups:
     handle_volume_declining: true # handle avg volume < cup right-side avg volume
     breakout_min_volume_ratio: 1.3
     pivot_window_sessions: 5      # local-extrema detection for rims
+    shape_basis: close            # close | intraday: rims, depths and handle shape measured on closing prices
+                                  # (a one-day spike cannot form a rim); the trigger is still a close above
+                                  # the handle's intraday high and the stop is the handle's intraday low
   vcp:
     enabled: true
     short_range_sessions: 10

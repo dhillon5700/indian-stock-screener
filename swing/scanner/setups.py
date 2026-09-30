@@ -76,38 +76,45 @@ def detect_pullback(ind: pd.DataFrame, cfg: Config) -> pd.DataFrame:
 
 # ---------------------------------------------------------------- 3. cup and handle
 def _cup_handle_at(i: int, h: np.ndarray, l: np.ndarray, v: np.ndarray, c: np.ndarray, s: Config) -> dict | None:
-    """Evaluate a cup-and-handle breakout on bar ``i`` using bars ``< i`` for the pattern."""
+    """Evaluate a cup-and-handle breakout on bar ``i`` using bars ``< i`` for the pattern.
+
+    Shape (rims, cup bottom, depths, handle position) is measured on ``shape_basis`` prices;
+    the breakout level is the handle's intraday high and the stop its intraday low.
+    """
     wk = int(s["sessions_per_week"])
     hmin, hmax = int(s["handle_min_weeks"]) * wk, int(s["handle_max_weeks"]) * wk
     cmin, cmax = int(s["cup_min_weeks"]) * wk, int(s["cup_max_weeks"]) * wk
+    on_close = s["shape_basis"] == "close"
+    top, bot = (c, c) if on_close else (h, l)
+    p = int(s["pivot_window_sessions"])
     for hl in range(hmin, hmax + 1):                     # handle = bars r+1 .. i-1, right rim at r
         r = i - hl - 1
         if r - cmin < 0:
             break
-        rim_r = h[r]
-        if h[r + 1:i].size and h[r + 1:i].max() > rim_r:  # the rim must be the top of the handle
+        rim_r = top[r]
+        if top[r + 1:i].size and top[r + 1:i].max() > rim_r:     # the rim must be the top of the handle
             continue
-        if not c[i] > rim_r:                              # breakout above the handle high (= right rim)
+        level = h[r:i].max()                                     # handle high (intraday)
+        if not c[i] > level:                                     # breakout close above the handle high
             continue
-        handle_low = l[r + 1:i].min() if hl > 0 else l[r]
-        handle_depth = (rim_r - handle_low) / rim_r
+        handle_low_shape = bot[r + 1:i].min()
+        handle_depth = (rim_r - handle_low_shape) / rim_r
         if handle_depth > float(s["handle_max_depth"]):
             continue
-        for L in range(r - cmin, max(r - cmax, 0) - 1, -1):   # left rim, nearest first
-            rim_l = h[L]
-            p = int(s["pivot_window_sessions"])
-            if rim_l < h[max(L - p, 0):L + p + 1].max():      # left rim must be a local high
+        for L in range(r - cmin, max(r - cmax, 0) - 1, -1):     # left rim, nearest first
+            rim_l = top[L]
+            if rim_l < top[max(L - p, 0):L + p + 1].max():       # left rim must be a local high
                 continue
-            inner = h[L + 1:r]
+            inner = top[L + 1:r]
             if inner.size and inner.max() > max(rim_l, rim_r):
                 continue
             if abs(rim_r / rim_l - 1) > float(s["rim_tolerance"]):
                 continue
-            seg = l[L + 1:r]
+            seg = bot[L + 1:r]
             if seg.size == 0:
                 continue
             b = L + 1 + int(np.argmin(seg))
-            bottom = l[b]
+            bottom = bot[b]
             depth = (rim_l - bottom) / rim_l
             if not (float(s["cup_depth_min"]) <= depth <= float(s["cup_depth_max"])):
                 continue
@@ -115,11 +122,11 @@ def _cup_handle_at(i: int, h: np.ndarray, l: np.ndarray, v: np.ndarray, c: np.nd
             excl = float(s["bottom_exclusion_frac"])
             if not (excl <= pos <= 1 - excl):
                 continue
-            if s["handle_in_upper_half"] and handle_low < bottom + 0.5 * (min(rim_l, rim_r) - bottom):
+            if s["handle_in_upper_half"] and handle_low_shape < bottom + 0.5 * (min(rim_l, rim_r) - bottom):
                 continue
-            if s["handle_volume_declining"] and hl > 0 and not v[r + 1:i].mean() < v[b:r + 1].mean():
+            if s["handle_volume_declining"] and not v[r + 1:i].mean() < v[b:r + 1].mean():
                 continue
-            return {"level": float(rim_r), "stop": float(handle_low), "cup_len": int(r - L),
+            return {"level": float(level), "stop": float(l[r + 1:i].min()), "cup_len": int(r - L),
                     "cup_depth": float(depth), "handle_len": int(hl), "handle_depth": float(handle_depth),
                     "bottom_pos": float(pos), "rim_diff": float(rim_r / rim_l - 1)}
     return None

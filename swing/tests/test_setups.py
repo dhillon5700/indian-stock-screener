@@ -181,6 +181,32 @@ def test_cup_handle_negatives(cfg, kw, why):
     assert not last_signal(detect_cup_handle(ind_of(f, b, cfg), cfg), f), why
 
 
+def test_cup_handle_spike_rim_rejected_on_close_basis(cfg):
+    """Left side closes near 91; one day spikes intraday to 100.3. On closes the rims differ by ~10%
+    (rejected); on intraday highs the spike forms a rim matching the right side (accepted)."""
+    pre = list(np.linspace(65, 90, 60))
+    cup_len, depth = 60, 0.25
+    down = list(91 - (91 - 70) * (1 - np.cos(np.linspace(0, np.pi / 2, 30))))
+    up = list(70 + (100.0 - 70) * np.sin(np.linspace(0, np.pi / 2, 30)))
+    rim = 100.5
+    handle = list(rim - 0.05 * rim * np.sin(np.linspace(0.3, np.pi - 0.3, 10)))
+    closes = pre + [91.0] + down + up + [rim] + handle + [rim * 1.02]
+    n = len(closes)
+    highs = np.array(closes) * 1.003
+    lows = np.array(closes) * 0.997
+    highs[60] = 100.3                                                   # intraday spike on the left rim day
+    i_rim = 60 + 1 + len(down) + len(up)
+    highs[i_rim] = rim * 1.001
+    vols = np.full(n, 1e6)
+    vols[i_rim - 30:i_rim + 1] = 1.2e6
+    vols[i_rim + 1:n - 1] = 0.7e6
+    vols[-1] = 2.5e6
+    f, b = build(closes, vols, highs=highs, lows=lows)
+    assert not last_signal(detect_cup_handle(ind_of(f, b, cfg), cfg), f)
+    intraday = cfg.with_overrides({"setups.cup_handle.shape_basis": "intraday"})
+    assert last_signal(detect_cup_handle(ind_of(f, b, intraday), intraday), f)
+
+
 def test_cup_handle_lower_half_handle_rejected(cfg):
     # 15% cup with a 10% handle: handle low sits in the lower half of the cup
     f, b = _cup_series(depth=0.15, handle_depth=0.10)

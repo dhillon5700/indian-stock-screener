@@ -1,0 +1,29 @@
+{% extends "base.html" %}
+{% block title %}{{ data.symbol }}{% endblock %}
+{% block heading %}{{ data.symbol }}{% if data.company_name %} · {{ data.company_name }}{% endif %} ({{ data.as_of }}){% endblock %}
+{% block content %}
+<form class="card" method="get" onsubmit="location.href='{{ base }}/analyze/'+encodeURIComponent(this.s.value)+'?format=html';return false;">
+  <label>Symbol <input name="s" value="{{ data.symbol }}" autocapitalize="characters"></label> <button type="submit">Analyze</button></form>
+{% if data.warnings or data.notes %}<div class="card warn"><ul>{% for n in data.notes %}<li>{{ n }}</li>{% endfor %}{% for w in data.warnings %}<li>{{ w }}</li>{% endfor %}</ul></div>{% endif %}
+{% set p = data.price %}
+<div class="card"><div class="grid">
+  <div class="stat"><span class="muted">Close</span><b>{{ p.close|num }}</b></div>
+  <div class="stat"><span class="muted">RSI</span><b>{{ p.rsi|num(0) }}</b></div>
+  <div class="stat"><span class="muted">From 52w high</span><b>{{ p.pct_from_high52|pct(1) }}</b></div>
+  <div class="stat"><span class="muted">RS 6m vs Nifty</span><b>{{ p.rs_m6|pct(1) }}</b></div>
+  <div class="stat"><span class="muted">Turnover</span><b>Rs {{ p.avg_turnover_cr|num(1) }} cr</b></div>
+  {% if data.momentum_rank %}<div class="stat"><span class="muted">Momentum rank</span><b>{{ data.momentum_rank.rank }} / {{ data.momentum_rank.of }}</b></div>{% endif %}
+</div><p><a href="{{ data.tradingview }}" target="_blank" rel="noopener">TradingView chart</a></p></div>
+<div class="card"><h2 style="margin-top:0;font-size:1.1rem">Trend filter: <span class="{{ 'ok' if data.trend_filter.pass else 'err' }}">{{ 'PASS' if data.trend_filter.pass else 'FAIL' }}</span></h2>
+<ul>{% for k, r in data.trend_filter.rules.items() %}<li class="{{ 'ok' if r.pass else 'err' }}">{{ k }}: {{ r.detail }}</li>{% endfor %}</ul></div>
+<div class="card table-wrap"><h2 style="margin-top:0;font-size:1.1rem">Setups</h2>
+{% if data.active_setups %}<table><tr><th>Setup</th><th>Entry</th><th>Stop</th><th>Target</th><th>Risk</th><th>Reward</th><th>R:R</th><th>Qty</th><th>Probability</th></tr>
+{% for s in data.active_setups %}<tr><td>{{ s.setup }}{% if not s.passes_trend_filter %} (fails trend filter){% endif %}</td><td>{{ s.entry_ref|num }}</td><td>{{ s.stop|num }}</td>
+<td>{{ s.target|num }}</td><td>{{ s.risk_pct|pct(1) }}</td><td>{{ s.reward_pct|pct(1) }}</td><td>{{ s.rr|num(1) }}</td><td>{{ s.qty }}</td><td class="muted">{{ s.probability_note }}</td></tr>{% endfor %}</table>
+{% else %}<p><b>No setup is active.</b> What would trigger one (not a live signal):</p>
+<ul>{% for n in data.nearest_setups %}<li><b>{{ n.setup }}</b>: {{ n.trigger }}</li>{% endfor %}</ul>{% endif %}</div>
+<div class="card"><h2 style="margin-top:0;font-size:1.1rem">Events and history</h2>
+<p>{{ data.events.upcoming|join("; ") or "No results or corporate actions known within 60 sessions." }}</p>
+<ul>{% for k, h in data.own_history.items() %}<li>{{ k }}: {{ h.signals }} past signals, target hit {{ h.hit_rate|pct(0) }}, mean net {{ h.mean_r_net|num(2) }}R (last: {{ h.last|join(", ") }})</li>{% endfor %}</ul>
+<p class="muted">{{ data.model }}</p></div>
+{% endblock %}

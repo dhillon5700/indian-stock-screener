@@ -68,6 +68,7 @@ sources:
     suffix: ".NS"
     batch_size: 50
     max_retries: 4
+    empty_response_retries: 1     # an empty result is usually "no data" (delisted / not yet published), not an outage
     backoff_seconds: [2, 5, 15, 30]
     timeout_seconds: 60
     pause_between_batches_seconds: 1.0
@@ -364,6 +365,8 @@ momentum:
   exit_on_index_removal: true
   start_date: 2020-01-01
   reference_indices: [nifty200_momentum30, nifty_alpha50]   # NSE factor indices shown for comparison
+  # the momentum variant the daily pipeline runs live (accepted in experiment momentum_drawdown_v1)
+  live: {regime_mode: half, abs_momentum: false, lowvol_weight: 0.0}
 
 # --------------------------------------------------------------- Phase 5: ML
 ml:
@@ -428,6 +431,12 @@ ml:
 
 # ---------------------------------------------------- Phase 6: daily pipeline
 pipeline:
+  account_capital: 1000000         # your capital for suggested quantities (edit to match your account)
+  momentum_capital_frac: 1.0       # share of account_capital allocated to the momentum portfolio
+  swing_mode: watchlist            # watchlist = swing setups shown as unproven ideas (no accepted model)
+  latest_backtest_for_setup_stats: true   # show each setup's historical hit rate / net R from the latest backtest
+  positions_columns: [symbol, strategy, qty, entry_date, entry_price, stop, target, notes]
+  event_warning_sessions: 5        # warn when a corporate event / results is this close for a held stock
   earliest_run_ist: "16:30"
   recommended_schedule_ist: "18:30"   # bhavcopy/delivery usually published by then
   skip_holidays: true

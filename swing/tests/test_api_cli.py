@@ -81,4 +81,4 @@ def test_cli_calls_the_same_services(ctx_factory, monkeypatch, capsys):
     assert cli.main(["--json", "universe", "--date", "2024-06-28"]) == 0
     uni = json.loads(capsys.readouterr().out)
     assert uni["count"] == 2
-    assert cli.main(["daily"]) == 2                                     # later phase
+    assert cli.main(["paper"]) == 2                                     # later phase

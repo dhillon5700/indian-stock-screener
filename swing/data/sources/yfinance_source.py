@@ -97,6 +97,7 @@ class YFinanceSource(DataSource):
         self._suffix = y["suffix"]
         self._batch = int(y["batch_size"])
         self._retries = int(y["max_retries"])
+        self._empty_retries = int(y["empty_response_retries"])
         self._backoff = [float(x) for x in y["backoff_seconds"]]
         self._timeout = float(y["timeout_seconds"])
         self._pause = float(y["pause_between_batches_seconds"])
@@ -110,6 +111,7 @@ class YFinanceSource(DataSource):
         ``self._last_batch_error`` (a real outage)."""
         last_exc: Optional[Exception] = None
         self._last_batch_error = False
+        empties = 0
         for attempt in range(self._retries + 1):
             try:
                 raw = self._download(
@@ -126,6 +128,9 @@ class YFinanceSource(DataSource):
                 if raw is not None and not raw.empty:
                     return raw
                 last_exc = SourceError("empty response")
+                empties += 1
+                if empties > self._empty_retries:
+                    break
             except Exception as exc:  # network / parsing errors inside yfinance
                 last_exc = exc
             if attempt < self._retries:

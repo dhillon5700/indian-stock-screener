@@ -11,7 +11,7 @@ This module lives inside Stock Screener. All of its code is in `swing/` and its 
 | 3. Rule-based backtest | built |
 | 4. Momentum benchmark | built |
 | 5. ML layer | built (verdict: not accepted) |
-| 6. Daily pipeline, single-stock analysis | not started |
+| 6. Daily pipeline, single-stock analysis | built |
 | 7. Tracking and retraining | not started |
 
 ## Setup
@@ -38,6 +38,8 @@ python -m swing.main backtest --experiment swing_cost_aware_v1                  
 python -m swing.main momentum                                                   # momentum benchmark
 python -m swing.main train                                                      # Phase 5 walk-forward + decision + final model
 python -m swing.main models                                                     # model registry
+python -m swing.main daily                                                      # the daily pipeline and report
+python -m swing.main analyze TATAMOTORS                                         # single-stock analysis
 ```
 
 `serve` uses Streamlit's ASGI `App` to mount the API at `/swing` next to the unchanged `ui/app.py`. `App` is experimental in Streamlit. If a future release drops it, run the two servers separately: `streamlit run ui/app.py` and `uvicorn swing.api:app --port 8502`.
@@ -55,6 +57,10 @@ All endpoints return JSON. Add `?format=html` to get a mobile-friendly page. Eve
 | GET | `/swing/scan?date=YYYY-MM-DD` | Setups that pass the trend filter on that date, with stops, targets, RS rank and event notes |
 | POST | `/swing/backtest?variant=&stop=&regime=&start=&end=` | Starts the backtest grid (or part of it) as a background job |
 | POST | `/swing/train` | Runs Phase 5 as a job: walk-forward evaluation, the pre-registered decision, the final model and one holdout evaluation |
+| POST | `/swing/daily?force=&skip_update=` | Runs the daily pipeline as a job |
+| GET | `/swing/shortlist` | The latest daily report, JSON or `?format=html` |
+| GET / PUT | `/swing/positions` | Reads your positions file, or replaces it (validated) |
+| GET | `/swing/analyze/{symbol}?date=` | Single-stock analysis, JSON, `?format=html` or `?format=csv` |
 | GET | `/swing/models` | Model registry: versions, status and metadata |
 | POST / GET | `/swing/momentum` | Runs the momentum benchmark as a job (POST), or returns the latest result, JSON or `?format=html` (GET) |
 | GET | `/swing/backtest`, `/swing/backtest/{run_id}` | Lists runs, or returns one run's summary (`?format=html` returns the full report) |
@@ -327,6 +333,49 @@ The variants and rule are in `config.yaml` under `experiments` and were committe
 **Verdict: accepted.** The rule chose `combo`, which on validation had a better Sharpe and a smaller drawdown than plain momentum. Its trades were identical to `regime_half`, because the absolute-momentum filter never changed a trade (top-ranked stocks already have positive returns). So the accepted change is **half-invested when Nifty is below its 200-day average**.
 
 **Holdout (2026-04 onward, evaluated once):** the variant made +13.9% annualised against plain momentum's +29.4%, with a max drawdown of −3.4% against −5.5%. Nifty was below its SMA200 for the whole period while momentum stocks rallied, so the protection cost return. It trades lower drawdowns for lower returns in that kind of market. It is not the default; that choice is for Phase 6.
+
+## Daily pipeline (Phase 6)
+
+**What the report contains.** The design follows the evidence from Phases 3–5:
+
+- **Momentum is the core portfolio.** It uses the live variant in `momentum.live`, which holds 12 names instead of 25 while Nifty is below its 200-day average.
+- **Swing setups are an unproven watchlist.** They are shown without probabilities, because no model was accepted. Each setup shows its historical hit rate and net R.
+
+`python -m swing.main daily` (or `POST /swing/daily`) runs these steps:
+
+1. **Skip non-trading days.** It exits on NSE holidays and weekends unless `--force` is given.
+2. **Update the data.** If NSE has not published the day's files, or a core step fails, it retries `pipeline.source_retries` times, `source_retry_wait_minutes` apart. After that it continues with warnings and sends a failure notification.
+3. **Quality and scan:** reads the latest quality report, then scans the latest session.
+4. **Market regime:** Nifty against its 50- and 200-day averages, its 20-day return and India VIX. It also states which rules apply today.
+5. **Momentum:** today's target list.
+   - After the **last session of a month**, the report carries the rebalance **orders for the next open**. Sells are holdings below rank 50, out of the index, or beyond the risk-off count; buys fill the free slots at `account_capital × momentum_capital_frac ÷ 25` each.
+   - On other days it shows a preview.
+6. **Your positions** (`storage/positions.csv`, or `PUT /swing/positions`). It flags stops breached, targets hit, the time stop, results announced within 5 sessions, an F&O ban, and upcoming demerger, arrangement or rights ex-dates.
+7. **Swing watchlist:** entry reference, stop, target, risk %, reward %, R:R, suggested quantity at 1% risk with the 20% cap, RS rank, sector, notes, the setup's history and a TradingView link. Each item is logged to the prediction store for Phase 7.
+8. **Outputs:** in `storage/reports/daily/<date>/`, the files `report.html` (mobile-friendly), `watchlist.csv`, `momentum_orders.csv`, `momentum_ranks.csv`, `positions_status.csv` and `report.json`. It also writes `daily_latest.html` and optional Telegram or email notifications.
+
+**Measured run time: 70 s**, including the data update.
+
+**Notifications** (`notifications` in config; both off by default). Secrets come from environment variables only: `SWING_TELEGRAM_TOKEN` and `SWING_TELEGRAM_CHAT_ID`, or `SWING_SMTP_HOST`, `SWING_SMTP_USER`, `SWING_SMTP_PASSWORD` and `SWING_EMAIL_TO`.
+
+**Scheduling** (`swing/scripts/`). Run at 18:30 IST on weekdays; the pipeline skips NSE holidays itself.
+
+- **Mac/Linux cron:** add `CRON_TZ=Asia/Kolkata` and `30 18 * * 1-5 /path/to/Stock_Screener/swing/scripts/run_daily.sh`. macOS cron ignores `CRON_TZ`, so there use your local time for 18:30 IST.
+- **Windows Task Scheduler:** `schtasks /Create /TN SwingDaily /SC WEEKLY /D MON,TUE,WED,THU,FRI /ST 18:30 /TR "powershell -ExecutionPolicy Bypass -File C:\path\to\swing\scripts\run_daily.ps1"`.
+- **Cloud VM:** copy `swing-daily.service` and `swing-daily.timer` into `/etc/systemd/system/`, then run `systemctl enable --now swing-daily.timer`. The timer uses `OnCalendar=Mon..Fri 18:30 Asia/Kolkata`.
+- **Logs** go to `storage/logs/daily_<date>.log`.
+
+## Single-stock analysis (Phase 6b)
+
+`python -m swing.main analyze TATAMOTORS` (or `GET /swing/analyze/{symbol}`, or the search box on the Swing page):
+
+- **Symbol lookup.** `.NS` is optional. Old symbols resolve through NSE's renames, so TATAMOTORS becomes TMPV. A misspelt symbol gets close matches: RELAINCE suggests RELIANCE.
+- **Any NSE stock.** A stock outside the tracked universe is built on the fly from the stored bhavcopy, with a warning.
+- **Uses only data up to the analysis date.** It shows the price, the trend filter with the reason for each rule, the active setups (entry, stop, target, risk, reward, R:R, quantity), days to results, F&O ban status, momentum rank, the stock's own backtest history per setup, and a TradingView link.
+- **No active setup:** the report says so and shows what would trigger each setup, clearly labelled "if it triggers".
+- **Probabilities:** none are shown while no model is accepted, and the report says so.
+- **Warnings:** stocks outside the Nifty 500, below the turnover floor, with short history, or with an unadjusted demerger in the past year.
+- **Logging:** every analysis with an active setup is logged to the prediction store.
 
 ## Storage layout (git-ignored)
 

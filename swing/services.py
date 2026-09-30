@@ -228,3 +228,49 @@ def models(ctx: Context) -> dict:
     from swing.models.registry import list_models
 
     return _wrap({"models": list_models(ctx.store)})
+
+
+# ---------------------------------------------------------------- Phase 6
+def daily(ctx: Context, force: bool = False, skip_update: bool = False) -> dict:
+    from swing.pipeline.daily import run_daily
+
+    return _wrap(run_daily(ctx, force=force, skip_update=skip_update))
+
+
+def shortlist(ctx: Context) -> dict:
+    from swing.pipeline.daily import latest_report
+
+    r = latest_report(ctx.store)
+    if r is None:
+        raise NotReadyError("no daily report yet: run `python -m swing.main daily` or POST /swing/daily")
+    return _wrap(r)
+
+
+def get_positions(ctx: Context) -> dict:
+    from swing.pipeline.positions import load_positions
+
+    df = load_positions(ctx.cfg)
+    return _wrap({"positions": df.assign(entry_date=df["entry_date"].astype(str)).to_dict("records") if len(df) else []})
+
+
+def put_positions(ctx: Context, rows: list[dict]) -> dict:
+    from swing.pipeline.positions import save_positions
+
+    df = save_positions(ctx.cfg, rows)
+    return _wrap({"saved": int(len(df)), "path": str(ctx.cfg.path("paths.positions_file"))})
+
+
+
+class SymbolNotFoundError(LookupError):
+    def __init__(self, symbol: str, suggestions: list[str]) -> None:
+        super().__init__(f"unknown NSE symbol {symbol!r}")
+        self.symbol, self.suggestions = symbol, suggestions
+
+
+def analyze(ctx: Context, symbol: str, on: Optional[date] = None) -> dict:
+    from swing.pipeline.analyze import SymbolNotFound, analyze as run
+
+    try:
+        return _wrap(run(ctx, symbol, on))
+    except SymbolNotFound as exc:
+        raise SymbolNotFoundError(exc.symbol, exc.suggestions) from exc

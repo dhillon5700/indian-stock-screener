@@ -14,7 +14,7 @@ from datetime import date
 from pathlib import Path
 from typing import Callable, Optional
 
-from fastapi import FastAPI, HTTPException, Query, Request
+from fastapi import Body, FastAPI, HTTPException, Query, Request
 from fastapi.responses import HTMLResponse, JSONResponse
 from swing import DISCLAIMER, services
 from swing.common.logging_setup import setup_logging
@@ -137,6 +137,63 @@ def create_api(context_factory: Callable[[], services.Context] = services.build_
     @api.get("/models")
     def models_list():
         return services.models(ctx)
+
+    @api.post("/daily")
+    def daily_run(force: bool = False, skip_update: bool = False):
+        job_id = jobs.submit("daily", lambda: services.daily(ctx, force, skip_update),
+                             {"force": force, "skip_update": skip_update})
+        return JSONResponse(status_code=202, content={"disclaimer": DISCLAIMER, "job_id": job_id,
+                                                      "status_url": f"jobs/{job_id}"})
+
+    @api.get("/shortlist")
+    def shortlist(request: Request, format: str = "json"):
+        try:
+            data = services.shortlist(ctx)
+        except services.NotReadyError as exc:
+            return not_ready(exc)
+        if format == "html":
+            return _render(request, "daily.html", data=data)
+        return data
+
+    @api.get("/positions")
+    def positions_get():
+        from swing.pipeline.positions import PositionsError
+
+        try:
+            return services.get_positions(ctx)
+        except PositionsError as exc:
+            return JSONResponse(status_code=422, content={"disclaimer": DISCLAIMER, "error": str(exc)})
+
+    @api.put("/positions")
+    def positions_put(rows: list[dict] = Body(...)):
+        from swing.pipeline.positions import PositionsError
+
+        try:
+            return services.put_positions(ctx, rows)
+        except PositionsError as exc:
+            return JSONResponse(status_code=422, content={"disclaimer": DISCLAIMER, "error": str(exc)})
+
+    @api.get("/analyze/{symbol}")
+    def analyze(request: Request, symbol: str, date_: Optional[date] = Query(default=None, alias="date"),
+                format: str = "json"):
+        try:
+            data = services.analyze(ctx, symbol, date_)
+        except services.SymbolNotFoundError as exc:
+            return JSONResponse(status_code=404, content={"disclaimer": DISCLAIMER, "error": str(exc),
+                                                          "suggestions": exc.suggestions})
+        if format == "html":
+            return _render(request, "analyze.html", data=data)
+        if format == "csv":
+            import io
+
+            import pandas as pd
+            from fastapi.responses import PlainTextResponse
+
+            buf = io.StringIO()
+            pd.DataFrame([{k: v for k, v in s.items() if k != "features"} for s in data["active_setups"]]
+                         or [{"symbol": data["symbol"], "active_setups": 0}]).to_csv(buf, index=False)
+            return PlainTextResponse(buf.getvalue(), media_type="text/csv")
+        return data
 
     @api.get("/scan")
     def scan(request: Request, date_: Optional[date] = Query(default=None, alias="date"), format: str = "json"):

@@ -1,4 +1,4 @@
-"""Swing research module — entry page (links to the /swing views).
+"""Swing research module: daily report, single-stock analysis and links to the /swing views.
 
 Educational research tool, not investment advice. Nothing here places orders.
 """
@@ -18,7 +18,7 @@ from swing import DISCLAIMER, services
 inject_css()
 render_sidebar(st.session_state.get("settings", Settings()))
 
-page_title("Swing research", "End-of-day NSE swing setups · point-in-time Nifty 500 · honest evaluation")
+page_title("Swing research", "Momentum core portfolio · swing watchlist · single-stock analysis")
 st.warning(DISCLAIMER + " This tool never places orders.")
 
 
@@ -35,43 +35,43 @@ if surv["warning"]:
 # Links work when the app is started with `python -m swing.main serve` (UI + /swing on one port).
 st.markdown(
     "**Views:** "
+    "[Daily report](/swing/shortlist?format=html) · "
     "[Today's setups](/swing/scan?format=html) · "
+    "[Momentum](/swing/momentum?format=html) · "
     "[Data quality](/swing/quality?format=html) · "
     "[Universe](/swing/universe?format=html) · "
-    "[Module home](/swing/) · "
-    "Shortlist, regime & dashboard arrive in Phases 6-7"
+    "[Module home](/swing/)"
 )
 st.caption("Links need the combined server: `python -m swing.main serve`. "
-           "With plain `streamlit run ui/app.py` the summaries below still work.")
+           "With plain `streamlit run ui/app.py` the panels below still work.")
 
 section("Analyze a stock")
-st.text_input("NSE symbol (e.g. TMPV, RELIANCE)", key="swing_symbol", disabled=True,
-              help="Single-stock analysis arrives in Phase 6b.")
+sym = st.text_input("NSE symbol (e.g. TATAMOTORS, RELIANCE)", key="swing_symbol").strip()
+if sym:
+    try:
+        from swing.pipeline.analyze import text_report
 
-section("Data")
-last = services.last_update(ctx)
-if last is None:
-    st.info("No data yet. Run `python -m swing.main update-data` (or POST /swing/update-data).")
-else:
-    c1, c2, c3, c4 = st.columns(4)
-    c1.metric("Last update", last["status"])
-    c2.metric("Latest session", last["latest_session"])
-    c3.metric("Duration", f"{last['duration_seconds']:.0f} s")
-    c4.metric("Failures", len(last["failures"]))
-    for f in last["failures"]:
-        st.error(f"{f['step']}: {f['error']}")
-    try:
-        q = services.get_quality(ctx)
-        s = q["summary"]
-        st.markdown(f"**Quality (run {q['run_id']}):** {s['n_issues']} issues · "
-                    f"errors {s['by_severity'].get('error', 0)} · warnings {s['by_severity'].get('warn', 0)} · "
-                    f"{s.get('stocks_checked', 0)} stocks checked")
-    except services.NotReadyError:
-        st.caption("No quality report yet.")
-    try:
-        u = services.get_universe(ctx)
-        st.markdown(f"**Nifty 500 on {u['date']}:** {u['count']} members · {u['by_cap_bucket']}")
-    except services.NotReadyError:
-        pass
+        a = services.analyze(ctx, sym)
+        st.code(text_report(a), language=None)
+        st.markdown(f"[Full analysis](/swing/analyze/{a['symbol']}?format=html) · [TradingView]({a['tradingview']})")
+    except services.SymbolNotFoundError as exc:
+        st.error(f"{exc}. Did you mean: {', '.join(exc.suggestions) or 'no close matches'}?")
+
+section("Latest daily report")
+try:
+    r = services.shortlist(ctx)
+    reg, m = r["regime"], r["momentum"]
+    c1, c2, c3 = st.columns(3)
+    c1.metric("Report date", r["date"])
+    c2.metric("Nifty vs 200-day avg", f"{100 * reg['nifty_vs_sma200_pct']:+.1f}%")
+    c3.metric("Swing watchlist", len(r["watchlist"]))
+    st.markdown(f"**Momentum:** {reg['momentum_rule']}  \n**Swing:** {reg['swing_rule']}")
+    if m["rebalance_at_next_open"] and m["orders"]:
+        st.markdown(f"**Rebalance at the next open ({m['next_session']}):** sell "
+                    f"{[o['symbol'] for o in m['orders']['sell']] or 'nothing'}, buy {[o['symbol'] for o in m['orders']['buy']] or 'nothing'}")
+    for w in r["warnings"][:8]:
+        st.caption(f"⚠ {w}")
+except services.NotReadyError:
+    st.info("No daily report yet. Run `python -m swing.main daily` (or POST /swing/daily).")
 
 st.caption(DISCLAIMER)

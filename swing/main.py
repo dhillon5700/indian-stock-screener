@@ -12,8 +12,7 @@ from datetime import date
 
 from swing import DISCLAIMER
 
-_LATER = {
-    "daily": 6, "analyze": 6, "paper": 7,
+_LATER = {"paper": 7,
 }
 
 
@@ -50,6 +49,12 @@ def main(argv: list[str] | None = None) -> int:
     un = sub.add_parser("universe", help="point-in-time Nifty 500")
     un.add_argument("--date", type=date.fromisoformat)
     sub.add_parser("quality", help="latest data quality report")
+    an = sub.add_parser("analyze", help="single-stock analysis, e.g. analyze TATAMOTORS")
+    an.add_argument("symbol")
+    an.add_argument("--date", type=date.fromisoformat)
+    dl = sub.add_parser("daily", help="daily pipeline: update, quality, scan, momentum, positions, report")
+    dl.add_argument("--force", action="store_true", help="run even on a non-trading day")
+    dl.add_argument("--skip-update", action="store_true", help="use the stored data as is")
     tr = sub.add_parser("train", help="walk-forward ML evaluation, decision rule, final model, one holdout look")
     tr.add_argument("--force-holdout", action="store_true", help="re-run even though the holdout was already used")
     sub.add_parser("evaluate", help="show the latest ML evaluation and the model registry")
@@ -106,6 +111,31 @@ def main(argv: list[str] | None = None) -> int:
                     print(f"  {m['symbol']:<14} {m['cap_bucket']:<9} {m['sector']}")
                 if out["count"] > 20:
                     print(f"  ... {out['count'] - 20} more (use --json)")
+            return 0
+        if args.command == "analyze":
+            try:
+                out = services.analyze(ctx, args.symbol, args.date)
+            except services.SymbolNotFoundError as exc:
+                print(f"{exc}. Did you mean: {', '.join(exc.suggestions) or 'no close matches'}?", file=sys.stderr)
+                return 4
+            _print(out, args.json)
+            if not args.json:
+                from swing.pipeline.analyze import text_report
+
+                print(text_report(out))
+            return 0
+        if args.command == "daily":
+            out = services.daily(ctx, force=args.force, skip_update=args.skip_update)
+            _print(out, args.json)
+            if not args.json:
+                if out.get("skipped"):
+                    print(out["skipped"])
+                    return 0
+                from swing.pipeline.daily import _text_summary
+
+                print(f"daily report {out['date']}")
+                print(_text_summary(out))
+                print(f"  report: {out['outputs']['html']}")
             return 0
         if args.command == "train":
             out = services.train(ctx, args.force_holdout)

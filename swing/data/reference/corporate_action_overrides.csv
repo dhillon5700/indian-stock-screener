@@ -1,0 +1,3 @@
+# Corrections to NSE's corporate-action feed (merged into corporate_actions with source=override). Cite every row.
+symbol,ex_date,kind,ratio,reason
+HERITGFOOD,2023-01-20,bonus,2.0,"NSE feed labels it 'Rights 1:1 @ Premium Rs 0/-'; Heritage Foods issued 1:1 bonus shares (record date 2023-01-20); bhavcopy close 351.50 -> open 174.90 and Yahoo adjusts by 2"

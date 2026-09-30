@@ -164,16 +164,24 @@ class Updater:
             universe = [s for s in opts.symbols]
         run.counts["price_universe"] = len(universe)
 
-        stock_detail = self._step(run, "stocks", lambda: self._update_stocks(universe, latest)) or {}
-        self._step(run, "bhavcopy", lambda: self._update_bhavcopy(cal, latest, today, opts.bhavcopy_full))
+        nse_primary = self.cfg["sources"]["primary_ohlcv"] == "nse"
+        yahoo_kind = "yahoo" if nse_primary else "primary"
+        stock_detail = self._step(run, "yahoo_prices" if nse_primary else "stocks",
+                                  lambda: self._update_stocks(universe, latest, yahoo_kind)) or {}
+        # NSE primary needs the whole bhavcopy history; Yahoo primary only the recent window
+        self._step(run, "bhavcopy", lambda: self._update_bhavcopy(cal, latest, today, opts.bhavcopy_full or nse_primary))
+        cal = TradingCalendar.from_store(self.store, self.cfg)          # picks up weekend special sessions
         self._step(run, "nse_indices", lambda: self._update_nse_indices(cal, latest, opts.bhavcopy_full))
         collect = self.cfg["update"]["collect"]
         if collect["corporate_actions"]:
             self._step(run, "corporate_actions", lambda: self._update_corporate_actions(today))
-        missing = stock_detail.get("not_on_yahoo", []) if isinstance(stock_detail, dict) else []
-        if self.cfg["update"]["repair_split_mismatches"]:
-            self._step(run, "split_repairs", self._repair_split_mismatches)
-        self._step(run, "bhavcopy_histories", lambda: self._build_from_bhavcopy(missing, latest))
+        if nse_primary:
+            self._step(run, "stocks", lambda: self._build_primary_from_nse(universe, latest))
+        else:
+            missing = stock_detail.get("not_on_yahoo", []) if isinstance(stock_detail, dict) else []
+            if self.cfg["update"]["repair_split_mismatches"]:
+                self._step(run, "split_repairs", self._repair_split_mismatches)
+            self._step(run, "bhavcopy_histories", lambda: self._build_from_bhavcopy(missing, latest))
         if collect["results_calendar"]:
             self._step(run, "results_calendar", lambda: self._update_results(today, cal))
         if collect["fno_ban"]:
@@ -291,7 +299,9 @@ class Updater:
         return {"ok": ok, "dropped": dropped}
 
     # ---- stocks
-    def _update_stocks(self, universe: list[str], latest: date) -> dict:
+    def _update_stocks(self, universe: list[str], latest: date, kind: str = "primary") -> dict:
+        """Yahoo download with the incremental rules. ``kind="yahoo"`` fills the cross-check
+        store (NSE primary); ``kind="primary"`` is the original Yahoo-primary behaviour."""
         thr = float(self.cfg["update"]["overlap_change_threshold"])
         new_syms, by_start, up_to_date = [], {}, 0
         stored: dict[str, pd.DataFrame] = {}
@@ -299,9 +309,9 @@ class Updater:
         for sym in universe:
             if sym in known_missing:
                 continue  # Yahoo lacks it (usually delisted); built from bhavcopy instead
-            old = self.store.read_stock(sym)
+            old = self.store.read_stock(sym, kind)
             if old is None or old.empty or not (old["source"] == "yfinance").any():
-                if old is not None and not old.empty and (old["source"] == "bhavcopy").all():
+                if kind == "primary" and old is not None and not old.empty and (old["source"] == "bhavcopy").all():
                     continue  # bhavcopy-built (not on Yahoo); refreshed from bhavcopy
                 new_syms.append(sym)
                 continue
@@ -325,8 +335,8 @@ class Updater:
                 if self._needs_full_refetch(old, chunk, start, thr):
                     full_refetch.append(sym)
                     continue
-                merged = self.store.merge_stock(sym, chunk)
-                self._record_symbol(sym, merged, "yfinance", True)
+                merged = self.store.merge_stock(sym, chunk, kind)
+                self._record_yahoo(sym, merged, kind)
                 fetched_incr += 1
 
         full = new_syms + full_refetch
@@ -339,12 +349,15 @@ class Updater:
                     not_on_yahoo.append(sym)
                 continue
             frame = frame[pd.to_datetime(frame["date"]) <= pd.Timestamp(latest)]
-            self.store.write_stock(sym, frame.reset_index(drop=True))  # replace: re-adjusted history
-            self._record_symbol(sym, frame, "yfinance", True)
+            self.store.write_stock(sym, frame.reset_index(drop=True), kind)  # replace: re-adjusted history
+            self._record_yahoo(sym, frame, kind)
         for sym in not_on_yahoo:
-            self._record_symbol(sym, None, None, False)
+            if kind == "primary":
+                self._record_symbol(sym, None, None, False)
+            else:
+                self._set_yahoo_available(sym, False)
         behind = [s for s in universe if s not in known_missing and s not in not_on_yahoo
-                  and (self.store.last_stock_date(s) or pd.Timestamp.min) < pd.Timestamp(latest)]
+                  and (self.store.last_stock_date(s, kind) or pd.Timestamp.min) < pd.Timestamp(latest)]
         if behind:
             log.warning("Yahoo has not published %s for %d symbol(s) yet; they will be picked up next run",
                         latest, len(behind))
@@ -364,6 +377,17 @@ class Updater:
         oc, nc = float(o["close"].iloc[0]), float(n["close"].iloc[0])
         return oc > 0 and abs(nc - oc) / oc > thr
 
+    def _record_yahoo(self, sym: str, frame: pd.DataFrame, kind: str) -> None:
+        if kind == "primary":
+            self._record_symbol(sym, frame, "yfinance", True)
+        else:
+            self._set_yahoo_available(sym, True)
+
+    def _set_yahoo_available(self, sym: str, on_yahoo: bool) -> None:
+        with self.store.connect() as conn:
+            conn.execute("INSERT OR IGNORE INTO symbols (symbol) VALUES (?)", (sym,))
+            conn.execute("UPDATE symbols SET yahoo_available=? WHERE symbol=?", (int(on_yahoo), sym))
+
     def _record_symbol(self, sym: str, frame: Optional[pd.DataFrame], source: Optional[str], on_yahoo: bool) -> None:
         with self.store.connect() as conn:
             conn.execute("INSERT OR IGNORE INTO symbols (symbol) VALUES (?)", (sym,))
@@ -380,10 +404,15 @@ class Updater:
         start = self.window_start if full else cal.add_sessions(latest, -(n_recent - 1))
         have = self.store.bhavcopy_dates()
         holidays = self.store.holiday_dates()
+        non_sessions = {date.fromisoformat(x) for x in self.store.query("SELECT date FROM non_sessions")["date"]}
         min_age = int(self.cfg["calendar"]["holiday_404_min_age_days"])
-        todo = [d for d in cal.sessions_between(start, latest) if d not in have and d not in holidays]
+        # weekends too: NSE holds special sessions on some (Muhurat, Budget-day Saturdays, DR drills)
+        weekends = {start + timedelta(days=i) for i in range((latest - start).days + 1)}
+        weekends = {d for d in weekends if d.weekday() >= 5}
+        candidates = set(cal.sessions_between(start, latest)) | weekends
+        todo = sorted(d for d in candidates if d not in have and d not in holidays and d not in non_sessions)
         buffer: list[pd.DataFrame] = []
-        got, new_holidays, pending = 0, [], []
+        got, new_holidays, pending, specials = 0, [], [], []
 
         def flush() -> None:
             if buffer:
@@ -391,14 +420,20 @@ class Updater:
                 buffer.clear()
 
         for d in todo:
-            df = download_bhavcopy(self.cfg, self.http, d)
+            weekend = d.weekday() >= 5
+            df = download_bhavcopy(self.cfg, self.http, d, primary_only=weekend)
             if df is None:
                 if (today - d).days > min_age:
-                    self.store.upsert("nse_holidays", [{"date": d, "description": "no bhavcopy (404)", "source": "bhavcopy_404"}])
-                    new_holidays.append(str(d))
-                else:
+                    if weekend:
+                        self.store.upsert("non_sessions", [{"date": d, "checked_at": datetime.now(IST).isoformat(timespec="seconds")}])
+                    else:
+                        self.store.upsert("nse_holidays", [{"date": d, "description": "no bhavcopy (404)", "source": "bhavcopy_404"}])
+                        new_holidays.append(str(d))
+                elif not weekend:
                     pending.append(str(d))
                 continue
+            if weekend:
+                specials.append(str(d))
             buffer.append(df)
             self.store.upsert("bhavcopy_days", [{"date": d, "format": df["format"].iloc[0] if len(df) else None,
                                                  "n_rows": len(df), "fetched_at": datetime.now(IST).isoformat(timespec="seconds")}])
@@ -406,7 +441,8 @@ class Updater:
             if len(buffer) >= 50:
                 flush()
         flush()
-        return {"requested": len(todo), "stored": got, "holidays_found": new_holidays, "not_yet_published": pending}
+        return {"requested": len(todo), "stored": got, "weekend_sessions_found": specials,
+                "holidays_found": new_holidays, "not_yet_published": pending}
 
     def _update_nse_indices(self, cal: TradingCalendar, latest: date, full: bool) -> dict:
         """NSE's daily all-indices file: stores every configured index's row per day, then
@@ -459,11 +495,39 @@ class Updater:
             out.setdefault(c, {c}).add(r.old_symbol)
         return {k: sorted(v) for k, v in out.items()}
 
+    def _build_primary_from_nse(self, universe: list[str], latest: date) -> dict:
+        """NSE-primary mode: every universe symbol from bhavcopy + NSE split/bonus announcements.
+        A symbol with no NSE rows falls back to its Yahoo copy (reported)."""
+        res = self._frames_from_bhavcopy(sorted(set(universe)), latest)
+        fallback = []
+        for sym in res["no_bhavcopy"]:
+            y = self.store.read_stock(sym, "yahoo")
+            if y is not None and not y.empty:
+                self.store.write_stock(sym, y)
+                self._record_symbol(sym, y, "yfinance_fallback", True)
+                fallback.append(sym)
+        if fallback:
+            log.warning("%d symbol(s) have no NSE bhavcopy rows; using Yahoo: %s", len(fallback), fallback[:20])
+        stale = self.store.query("SELECT symbol FROM symbols WHERE price_source IN ('yfinance', 'bhavcopy_repaired', 'bhavcopy')")
+        return {"built": len(res["built"]), "yahoo_fallback": fallback,
+                "no_data": [s for s in res["no_bhavcopy"] if s not in fallback],
+                "relabelled_from_old_sources": int(len(set(stale["symbol"]) & set(res["built"])))}
+
     def _build_from_bhavcopy(self, missing: list[str], latest: date) -> dict:
+        """Yahoo-primary mode: stocks Yahoo lacks (and repaired ones) from bhavcopy."""
         prev = self.store.query("SELECT symbol FROM symbols WHERE yahoo_available = 0")
         targets = sorted(set(missing) | set(prev["symbol"]))
         if not targets:
             return {"built": [], "no_bhavcopy": []}
+        res = self._frames_from_bhavcopy(targets, latest, label=None)
+        if res["no_bhavcopy"]:
+            log.warning("%d symbol(s) not on Yahoo and no stored bhavcopy (run --bhavcopy-full): %s",
+                        len(res["no_bhavcopy"]), res["no_bhavcopy"][:20])
+        return res
+
+    def _frames_from_bhavcopy(self, targets: list[str], latest: date, label: Optional[str] = "nse") -> dict:
+        """Build and store primary frames for ``targets``. ``label=None`` keeps the Yahoo-mode
+        labels (bhavcopy / bhavcopy_repaired)."""
         aliases = self._aliases()
         canon = make_canonicalizer(self._symbol_changes())
         lookup = sorted({a for t in targets for a in aliases.get(t, [t])})
@@ -483,27 +547,32 @@ class Updater:
 
         src = BhavcopySource(self.cfg, loader, actions_loader)
         frames = src.fetch_ohlcv(targets, self.window_start, latest)
+        prev = self.store.query("SELECT symbol, price_source, yahoo_available FROM symbols").set_index("symbol")
         built, none = [], []
         for sym in targets:
             f = frames.get(sym)
             if f is None or f.empty:
                 none.append(sym)
                 continue
+            f = f[pd.to_datetime(f["date"]) <= pd.Timestamp(latest)]
+            if label is None:
+                src_label = ("bhavcopy_repaired" if sym in prev.index and prev.at[sym, "price_source"] == "bhavcopy_repaired"
+                             else "bhavcopy")
+                on_yahoo = False
+            else:
+                f = f.assign(source=label)
+                src_label = label
+                on_yahoo = bool(sym in prev.index and prev.at[sym, "yahoo_available"] == 1)
             self.store.write_stock(sym, f)
-            prev_src = self.store.query("SELECT price_source FROM symbols WHERE symbol = ?", (sym,))
-            src_label = "bhavcopy_repaired" if (not prev_src.empty and prev_src["price_source"].iloc[0] == "bhavcopy_repaired") else "bhavcopy"
-            self._record_symbol(sym, f, src_label, False)
+            self._record_symbol(sym, f, src_label, on_yahoo)
             built.append(sym)
-        if none:
-            log.warning("%d symbol(s) not on Yahoo and no stored bhavcopy (run --bhavcopy-full): %s",
-                        len(none), none[:20])
         return {"built": built, "no_bhavcopy": none}
 
     def _announced_splits(self) -> pd.DataFrame:
         """NSE split/bonus announcements with symbols canonicalised to today's symbol."""
         canon = make_canonicalizer(self._symbol_changes())
         ann = self.store.query("SELECT symbol, ex_date, ratio FROM corporate_actions "
-                               "WHERE source='nse_announcement' AND kind IN ('split', 'bonus')")
+                               "WHERE source IN ('nse_announcement', 'override') AND kind IN ('split', 'bonus')")
         ann["symbol"] = [canon(s, pd.Timestamp(d).date() - timedelta(days=1))
                          for s, d in zip(ann["symbol"], ann["ex_date"])]
         return ann
@@ -540,7 +609,7 @@ class Updater:
 
     # ---- reference data
     # bump a version when a backfilled dataset gains new content (e.g. demergers added in v2)
-    _BACKFILL_VERSIONS = {"corporate_actions": "v2", "results_calendar": "v1"}
+    _BACKFILL_VERSIONS = {"corporate_actions": "v3", "results_calendar": "v1"}   # v3: arrangement + rights
 
     def _api_backfill_start(self, dataset: str, today: date) -> tuple[date, Optional[str]]:
         """Full backfill from ``history.start_date`` until it has completed once for this
@@ -560,9 +629,15 @@ class Updater:
             df = nse_misc.parse_corporate_actions(content, excl)
             df["ratio"] = df["ratio"].astype(object).where(df["ratio"].notna(), None)
             n += self.store.upsert("corporate_actions", df[ACTION_COLUMNS].to_dict("records"))
+        ovr = pd.read_csv(self.cfg.path("paths.corporate_action_overrides_csv"), dtype=str, comment="#")
+        if not ovr.empty:
+            ovr["ratio"] = pd.to_numeric(ovr["ratio"], errors="coerce")
+            ovr["ex_date"] = pd.to_datetime(ovr["ex_date"], format="%Y-%m-%d").dt.date
+            self.store.upsert("corporate_actions", ovr.assign(source="override").rename(columns={"reason": "detail"})
+                              [ACTION_COLUMNS].to_dict("records"))
         if marker:
             self.store.set_meta("backfill:corporate_actions", marker)
-        return {"from": str(start), "rows": n}
+        return {"from": str(start), "rows": n, "overrides": len(ovr)}
 
     def _update_results(self, today: date, cal: TradingCalendar) -> dict:
         start, marker = self._api_backfill_start("results_calendar", today)

@@ -201,19 +201,32 @@ def bhavcopy_urls(cfg: Config, d: date) -> list[tuple[str, str, str]]:
     return out
 
 
-def download_bhavcopy(cfg: Config, http: NSEHttp, d: date) -> Optional[pd.DataFrame]:
+def download_bhavcopy(cfg: Config, http: NSEHttp, d: date, primary_only: bool = False) -> Optional[pd.DataFrame]:
     """Download and parse one day's bhavcopy.
 
-    Tries each format in order. Returns ``None`` when every format 404s
+    Tries each format in order (only the first with ``primary_only``, used to probe
+    weekends for special sessions). Returns ``None`` when every tried format 404s
     (the caller decides whether the date is a holiday). Other errors raise.
+
+    A file whose own trading date differs from ``d`` is skipped (the next format is tried):
+    NSE serves the previous session's file under non-session URLs (the Sunday
+    sec_bhavdata_full_05012020 contains 2020-01-03) and has a few misfiled archives
+    (sec_bhavdata_full_30092019 contains 2019-06-27).
     """
     keep = list(cfg["universe"]["keep_series"])
-    for fmt, url, key in bhavcopy_urls(cfg, d):
+    urls = bhavcopy_urls(cfg, d)
+    for fmt, url, key in (urls[:1] if primary_only else urls):
         try:
             content = http.fetch(url, cache_key=key)
         except NotFound:
             continue
-        return parse_bhavcopy(content, keep_series=keep)
+        df = parse_bhavcopy(content, keep_series=keep)
+        if not df.empty and pd.Timestamp(df["date"].iloc[0]).date() != d:
+            # NSE archive error or a non-session URL: try the next format before giving up
+            log.warning("%s bhavcopy for %s contains %s; trying the next format",
+                        fmt, d, pd.Timestamp(df["date"].iloc[0]).date())
+            continue
+        return df
     return None
 
 
@@ -251,8 +264,8 @@ class BhavcopySource(DataSource):
 
 def _one_row_per_day(g: pd.DataFrame) -> pd.DataFrame:
     """A symbol can trade in EQ and BE on different days; keep one row per date
-    (EQ preferred, then BE, then BZ)."""
-    order = {"EQ": 0, "BE": 1, "BZ": 2}
+    (EQ preferred, then RR/IV for REITs/InvITs, then BE, then BZ)."""
+    order = {"EQ": 0, "RR": 0, "IV": 0, "BE": 1, "BZ": 2}
     g = g.assign(_rank=g["series"].map(order).fillna(9))
     g = g.sort_values(["date", "_rank"]).drop_duplicates("date", keep="first")
     return g.drop(columns="_rank").reset_index(drop=True)

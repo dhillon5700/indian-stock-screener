@@ -13,6 +13,7 @@ meta:
 paths:                                   # relative to the Stock Screener repo root
   storage_root: swing/storage            # git-ignored
   ohlcv_dir: swing/storage/parquet/ohlcv
+  ohlcv_yahoo_dir: swing/storage/parquet/ohlcv_yahoo   # Yahoo copy for cross-checks (when NSE is primary)
   index_dir: swing/storage/parquet/indices
   bhavcopy_dir: swing/storage/parquet/bhavcopy
   nse_index_daily_dir: swing/storage/parquet/nse_index_daily
@@ -25,6 +26,7 @@ paths:                                   # relative to the Stock Screener repo r
   positions_file: swing/storage/positions.csv    # you maintain this (or via PUT /swing/positions)
   index_changes_csv: swing/data/reference/index_changes.csv
   symbol_changes_extra_csv: swing/data/reference/symbol_changes_extra.csv
+  corporate_action_overrides_csv: swing/data/reference/corporate_action_overrides.csv
 
 logging:
   level: INFO
@@ -45,7 +47,7 @@ universe:
     - {index: niftymidcap150, bucket: midcap}
     - {index: niftysmallcap250, bucket: smallcap}
   outside_bucket_label: other     # Nifty 500 member in none of the above
-  keep_series: [EQ, BE, BZ]
+  keep_series: [EQ, BE, BZ, RR, IV]   # RR = REITs, IV = InvITs (in NIFTY indices from 2026-09-30)
   placeholder_symbol_prefixes: [DUMMY]   # NSE demerger placeholders in constituent lists; not tradable
   change_log_audited_from: 2019-01-01   # audited 2026-09-30 (see data/reference/README.md);
                                   # while null, every run prints the survivorship-bias warning
@@ -56,7 +58,11 @@ calendar:
   holiday_404_min_age_days: 3           # bhavcopy 404 older than this => holiday, never re-requested
 
 sources:
-  primary_ohlcv: yfinance
+  # Stock prices: nse = NSE bhavcopy adjusted with NSE split/bonus announcements (Yahoo kept as a
+  # cross-check); yfinance = Yahoo primary (the original design). Switched to nse on 2026-09-30 after
+  # a full-history comparison found Yahoo systematically wrong for NSE stocks (see README "Why NSE is
+  # the primary price source"). Setting yfinance restores the previous behaviour exactly.
+  primary_ohlcv: nse
   validation: bhavcopy
   yfinance:
     suffix: ".NS"
@@ -293,7 +299,9 @@ events:
   results_blackout_sessions: 5
   skip_fno_ban: true
   unknown_results_date_policy: allow   # allow | block
-  skip_trades_spanning_demerger: true  # demergers are not price-adjusted; a trade open across one is skipped
+  # corporate events that are NOT price-adjusted (only splits/bonuses are); a backtest trade open
+  # across one of these ex-dates is skipped instead of being hit by an artificial price move
+  skip_trades_spanning_events: [demerger, arrangement, rights]
 
 costs:
   brokerage_pct: 0.0

@@ -111,8 +111,11 @@ class World:
         return None
 
 
-def _updater(tmp_path, world: World, src: Optional[FakeStockSource] = None, **overrides):
-    cfg = make_cfg(tmp_path, overrides={"history.start_date": START, "update.bhavcopy_recent_sessions": 10, **overrides},
+def _updater(tmp_path, world: World, src: Optional[FakeStockSource] = None, primary: str = "yfinance", **overrides):
+    """Updater over the fake market. Most tests exercise the Yahoo-primary mode (the original
+    design); ``primary="nse"`` exercises NSE-primary mode."""
+    cfg = make_cfg(tmp_path, overrides={"history.start_date": START, "update.bhavcopy_recent_sessions": 10,
+                                        "sources.primary_ohlcv": primary, **overrides},
                    change_log_rows=["2024-03-01,nifty500,remove,OLDCO,removed + delisted"])
     store = Store(cfg)
     t = FakeTransport(handler=world.handler)
@@ -298,3 +301,66 @@ def test_yahoo_split_mismatch_is_repaired_from_bhavcopy(tmp_path):
     yahoo.calls.clear()
     up.run(UpdateOptions(now=_now("2024-06-28", "21:00")))
     assert all("AAA" not in c[0] for c in yahoo.calls)
+
+
+
+# ---------------------------------------------------------------- NSE-primary mode
+def test_nse_primary_builds_every_stock_from_bhavcopy_and_keeps_yahoo_copy(tmp_path):
+    w = World()
+    w.add_split("AAA", "2024-05-02", 2.0)
+    orig = w.handler
+
+    def handler(url):
+        if "corporates-corporateActions" in url:
+            frm = datetime.strptime(url.split("from_date=")[1][:10], "%d-%m-%Y").date()
+            to = datetime.strptime(url.split("to_date=")[1][:10], "%d-%m-%Y").date()
+            ann = [{"symbol": s, "subject": "Bonus 1:1", "exDate": pd.Timestamp(d).strftime("%d-%b-%Y")}
+                   for s, sp in w.splits.items() for d in sp if frm <= pd.Timestamp(d).date() <= to]
+            return 200, json.dumps(ann).encode()
+        return orig(url)
+
+    up, store, t, src = _updater(tmp_path, w, primary="nse")
+    up.http = fake_http(up.cfg, FakeTransport(handler=handler))
+    # Yahoo is a day behind for BBB: NSE primary still has the latest session
+    yahoo = w.yahoo()
+    yahoo.frames["BBB"] = yahoo.frames["BBB"][yahoo.frames["BBB"]["date"] < "2024-06-28"]
+    up.stocks = up.indices = yahoo
+    s = up.run(UpdateOptions(now=_now("2024-06-28")))
+    assert s["status"] == "ok", s["failures"]
+    assert s["steps"]["stocks"]["detail"]["built"] == 3                  # AAA, BBB and delisted OLDCO
+    for sym in ("AAA", "BBB", "OLDCO"):
+        f = store.read_stock(sym)
+        assert (f["source"] == "nse").all()
+        np.testing.assert_allclose(f["close"], f["raw_close"] * f["adj_factor"])
+    assert store.last_stock_date("BBB") == pd.Timestamp("2024-06-28")
+    aaa = store.read_stock("AAA")
+    assert aaa.loc[aaa["date"] == "2024-05-02", "split_ratio"].iloc[0] == 2.0
+    assert aaa["close"].pct_change().abs().max() < 0.2
+    assert (store.read_stock("AAA", "yahoo")["source"] == "yfinance").all()     # cross-check copy
+    assert store.read_stock("OLDCO", "yahoo") is None
+
+
+def test_weekend_special_session_found_and_empty_weekends_not_rerequested(tmp_path):
+    w = World()
+    special = date(2024, 6, 22)                                                 # a Saturday session
+    orig = w.handler
+
+    def handler(url):
+        if "sec_bhavdata_full_22062024" in url:
+            rows = w.bhav_rows(date(2024, 6, 21))
+            return 200, bhav_full_csv(special, rows)
+        if "sec_bhavdata_full_16062024" in url:            # a Sunday URL serving Friday's file
+            return 200, bhav_full_csv(date(2024, 6, 14), w.bhav_rows(date(2024, 6, 14)))
+        return orig(url)
+
+    up, store, t, src = _updater(tmp_path, w, primary="nse")
+    up.http = fake_http(up.cfg, FakeTransport(handler=handler))
+    tr = up.http._transport
+    s = up.run(UpdateOptions(now=_now("2024-06-28")))
+    assert s["steps"]["bhavcopy"]["detail"]["weekend_sessions_found"] == ["2024-06-22"]   # not 06-16
+    assert date(2024, 6, 16) not in store.bhavcopy_dates()
+    assert pd.Timestamp(special) in set(store.read_stock("AAA")["date"])
+    n_sat = tr.count("sec_bhavdata_full_15062024")
+    assert n_sat == 1                                                           # one probe, primary format only
+    up.run(UpdateOptions(now=_now("2024-06-28", "21:00")))
+    assert tr.count("sec_bhavdata_full_15062024") == 1                          # recorded; never asked again

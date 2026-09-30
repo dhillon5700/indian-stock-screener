@@ -49,17 +49,29 @@ def _issue(symbol, d, check, severity, detail) -> dict:
 
 
 # ---------------------------------------------------------------- per-frame checks
+def _looks_unadjusted(price_ratio: float, action_ratio: float) -> bool:
+    """True when a day's close/prev-close is better explained by a missed ``action_ratio``."""
+    if not (price_ratio > 0 and action_ratio > 0) or action_ratio == 1.0:
+        return False
+    lr = np.log(price_ratio)
+    return abs(lr + np.log(action_ratio)) < abs(lr)
+
 def check_frame(
     symbol: str,
     frame: pd.DataFrame,
     cfg: Config,
-    known_action_dates: Optional[set] = None,
-    demerger_dates: Optional[set] = None,
+    known_actions: Optional[dict] = None,
+    event_dates: Optional[dict] = None,
 ) -> list[dict]:
     """Structural checks on one stored stock frame.
 
-    A large move on a known demerger ex-date is expected (prices are not adjusted for
-    demergers) and is reported as info; the backtest skips trades spanning it.
+    ``known_actions`` maps split/bonus ex-dates to their (combined) ratio. A big move on
+    such a date is an error only when it looks like the adjustment was missed, i.e.
+    ``log(c_t/c_t-1)`` is closer to ``-log(ratio)`` than to 0; otherwise it is a genuine
+    move (post-split stocks often hit their upper circuit) and only a warning.
+    ``event_dates`` maps demerger / arrangement / rights ex-dates to their kind. These are
+    not price-adjusted, so a large move on one is expected and reported as info; the
+    backtest skips trades spanning them (``events.skip_trades_spanning_events``).
     """
     q = cfg["quality"]
     out: list[dict] = []
@@ -86,18 +98,21 @@ def check_frame(
 
     ordered = frame.assign(_d=dates).sort_values("_d").drop_duplicates("_d")
     move = ordered["close"].astype(float).pct_change().abs()
-    known = set(pd.to_datetime(list(known_action_dates or [])))
+    known: dict = {pd.Timestamp(d): float(r) for d, r in (known_actions or {}).items()}
     if "split_ratio" in ordered:
-        known |= set(ordered.loc[ordered["split_ratio"].astype(float) != 1.0, "_d"])
-    demergers = set(pd.to_datetime(list(demerger_dates or [])))
+        sr = ordered.loc[ordered["split_ratio"].astype(float) != 1.0, ["_d", "split_ratio"]]
+        for d, r in zip(sr["_d"], sr["split_ratio"].astype(float)):
+            known.setdefault(pd.Timestamp(d), r)
+    events = {pd.Timestamp(d): k for d, k in (event_dates or {}).items()}
     for i in np.flatnonzero((move > float(q["max_daily_move"])).to_numpy()):
         d = ordered["_d"].iloc[i]
-        if d in demergers and d not in known:
-            out.append(_issue(symbol, d, "demerger_move", "info",
-                              f"adjusted close moved {move.iloc[i]:.1%} on a demerger ex-date (not price-adjusted)"))
-        elif d in known:
+        if d in events and d not in known:
+            out.append(_issue(symbol, d, "event_move", "info",
+                              f"adjusted close moved {move.iloc[i]:.1%} on a {events[d]} ex-date (not price-adjusted)"))
+        elif d in known and _looks_unadjusted(ordered["close"].iloc[i] / ordered["close"].iloc[i - 1], known[d]):
             out.append(_issue(symbol, d, "jump_on_action_date", "error",
-                              f"adjusted close moved {move.iloc[i]:.1%} on a split/bonus ex-date (missed adjustment?)"))
+                              f"adjusted close moved {move.iloc[i]:.1%} on a {known[d]:g}x split/bonus ex-date "
+                              "(adjustment missed)"))
         else:
             out.append(_issue(symbol, d, "large_move", "warn",
                               f"adjusted close moved {move.iloc[i]:.1%} with no known corporate action"))
@@ -170,6 +185,7 @@ def crosscheck_bhavcopy(symbol: str, frame: pd.DataFrame, bhav: pd.DataFrame, cf
 
 def crosscheck_actions(
     frames: dict[str, pd.DataFrame], announced: pd.DataFrame, bhav: pd.DataFrame, cfg: Config,
+    event_dates: Optional[dict] = None,
 ) -> list[dict]:
     """Split/bonus consistency for stored symbols.
 
@@ -200,14 +216,48 @@ def crosscheck_actions(
         rows = f[["date", "raw_open", "raw_close"]].rename(columns={"raw_open": "open", "raw_close": "close"})
         gaps = gap_candidates(rows.assign(symbol=sym), cfg)
         gap_dates = set(pd.to_datetime(gaps["ex_date"]))
+        sym_events = {pd.Timestamp(d) for d in (event_dates or {}).get(sym, {})}
         for r in gaps.itertuples(index=False):
-            if pd.Timestamp(r.ex_date) not in set(a["ex_date"]):
+            if pd.Timestamp(r.ex_date) not in set(a["ex_date"]) and pd.Timestamp(r.ex_date) not in sym_events:
                 out.append(_issue(sym, r.ex_date, "possible_unrecorded_action", "warn",
                                   f"overnight gap looks like a {r.ratio:g}x split/bonus but NSE announced none ({r.detail})"))
         for r in a.itertuples(index=False):
             if r.ex_date not in gap_dates:
                 out.append(_issue(sym, r.ex_date, "action_without_gap", "info",
                                   f"NSE announced ratio {r.ratio:g}; no matching overnight gap in bhavcopy"))
+    return out
+
+
+def crosscheck_yahoo(symbol: str, primary: pd.DataFrame, yahoo: Optional[pd.DataFrame], recent_start: date,
+                     cfg: Config) -> list[dict]:
+    """NSE-primary mode: compare the primary (NSE) adjusted close with Yahoo's close.
+
+    Disagreement inside the recent window is a warning (NSE may have missed an action,
+    or Yahoo has a fresh error: look at it). Older disagreement is info: the full-history
+    comparison of 2026-09-30 found Yahoo wrong on ~2.4% of NSE bars (split records,
+    demerger adjustments, unadjusted Muhurat bars, year-boundary adjustment breaks).
+    """
+    if primary is None or primary.empty or yahoo is None or yahoo.empty:
+        return []
+    tol = float(cfg["quality"]["crosscheck_close_tolerance"])
+    m = primary.assign(date=pd.to_datetime(primary["date"]))[["date", "close"]].merge(
+        yahoo.assign(date=pd.to_datetime(yahoo["date"]))[["date", "close"]], on="date", suffixes=("", "_y"))
+    if m.empty:
+        return []
+    d = (m["close_y"] / m["close"] - 1).abs()
+    bad = m[d > tol]
+    if bad.empty:
+        return []
+    recent = bad[bad["date"] >= pd.Timestamp(recent_start)]
+    out = []
+    if not recent.empty:
+        out.append(_issue(symbol, recent["date"].iloc[-1], "yahoo_disagrees_recent", "warn",
+                          f"{len(recent)} recent session(s) differ from Yahoo by > {tol:.1%} (max {d.max():.1%})"))
+    old = bad[bad["date"] < pd.Timestamp(recent_start)]
+    if not old.empty:
+        out.append(_issue(symbol, old["date"].iloc[-1], "yahoo_disagrees", "info",
+                          f"{len(old)}/{len(m)} sessions differ from Yahoo by > {tol:.1%} "
+                          f"({old['date'].iloc[0].date()}..{old['date'].iloc[-1].date()})"))
     return out
 
 
@@ -298,48 +348,59 @@ def run_quality(
         return df
 
     announced = canonical(store.query("SELECT symbol, ex_date, ratio FROM corporate_actions "
-                                      "WHERE source='nse_announcement' AND kind IN ('split', 'bonus')"))
-    action_dates: dict[str, set] = {}
+                                      "WHERE source IN ('nse_announcement', 'override') AND kind IN ('split', 'bonus')"))
+    action_dates: dict[str, dict] = {}
     for r in announced.itertuples(index=False):
-        action_dates.setdefault(r.symbol, set()).add(r.ex_date)
-    dem = canonical(store.query("SELECT symbol, ex_date FROM corporate_actions WHERE kind = 'demerger'"))
-    demerger_dates: dict[str, set] = {}
-    for r in dem.itertuples(index=False):
-        demerger_dates.setdefault(r.symbol, set()).add(r.ex_date)
+        d = action_dates.setdefault(r.symbol, {})
+        d[r.ex_date] = d.get(r.ex_date, 1.0) * float(r.ratio)
+    ev = canonical(store.query("SELECT symbol, ex_date, kind FROM corporate_actions "
+                               "WHERE kind IN ('demerger', 'arrangement', 'rights')"))
+    event_dates: dict[str, dict] = {}
+    for r in ev.itertuples(index=False):
+        event_dates.setdefault(r.symbol, {})[r.ex_date] = r.kind
 
     issues: list[dict] = []
     frames: dict[str, pd.DataFrame] = {}
     for sym in store.stock_symbols():
         f = store.read_stock(sym)
         frames[sym] = f
-        issues += check_frame(sym, f, cfg, action_dates.get(sym), demerger_dates.get(sym))
+        issues += check_frame(sym, f, cfg, action_dates.get(sym), event_dates.get(sym))
         issues += check_missing_sessions(sym, f, base[base["symbol"] == sym], calendar, window_start, latest, cfg)
     for sym in sorted(current_members):
         issues += check_stale(sym, frames.get(sym), calendar, latest, cfg)
 
-    # Yahoo vs bhavcopy on a seeded random sample of current members
     n_sessions = int(q["crosscheck_sessions"])
     start = calendar.add_sessions(latest, -(n_sessions - 1))
-    yahoo_syms = [s for s in sorted(current_members) if frames.get(s) is not None
-                  and not frames[s].empty and (frames[s]["source"] == "yfinance").any()]
-    rng = random.Random(int(cfg["meta"]["random_seed"]) + latest.toordinal())
-    sample = rng.sample(yahoo_syms, min(int(q["crosscheck_sample_size"]), len(yahoo_syms)))
-    bhav = store.read_bhavcopy(sample, start, latest)
-    compared = 0
-    for sym in sample:
-        f = frames[sym]
-        f = f[pd.to_datetime(f["date"]) >= pd.Timestamp(start)]
-        issues += crosscheck_bhavcopy(sym, f, bhav, cfg)
-        compared += int(not bhav[bhav["symbol"] == sym].empty) if not bhav.empty else 0
+    compared, sample = 0, []
+    if cfg["sources"]["primary_ohlcv"] == "nse":
+        # every stock: primary (NSE) vs Yahoo's copy, full history
+        for sym, f in frames.items():
+            y = store.read_stock(sym, "yahoo")
+            if y is not None and not y.empty:
+                issues += crosscheck_yahoo(sym, f, y, start, cfg)
+                compared += 1
+    else:
+        # Yahoo vs bhavcopy on a seeded random sample of current members
+        yahoo_syms = [s for s in sorted(current_members) if frames.get(s) is not None
+                      and not frames[s].empty and (frames[s]["source"] == "yfinance").any()]
+        rng = random.Random(int(cfg["meta"]["random_seed"]) + latest.toordinal())
+        sample = rng.sample(yahoo_syms, min(int(q["crosscheck_sample_size"]), len(yahoo_syms)))
+        bhav = store.read_bhavcopy(sample, start, latest)
+        for sym in sample:
+            f = frames[sym]
+            f = f[pd.to_datetime(f["date"]) >= pd.Timestamp(start)]
+            issues += crosscheck_bhavcopy(sym, f, bhav, cfg)
+            compared += int(not bhav[bhav["symbol"] == sym].empty) if not bhav.empty else 0
 
-    issues += crosscheck_actions(frames, announced, pd.DataFrame(), cfg)
+    issues += crosscheck_actions(frames, announced, pd.DataFrame(), cfg, event_dates)
     issues += crosscheck_indices(store, cfg, start, latest)
 
     df = pd.DataFrame(issues, columns=ISSUE_COLUMNS)
     result = QualityResult(run_id=run_id, issues=df, summary=summarize(df))
     info = dict(extra or {})
-    info.update({"stocks_checked": len(frames), "crosscheck_sample": len(sample),
-                 "crosscheck_with_bhavcopy": compared, "latest_session": str(latest)})
+    info.update({"stocks_checked": len(frames), "primary_source": cfg["sources"]["primary_ohlcv"],
+                 "crosscheck_sample": len(sample) if sample else "all",
+                 "crosschecked_symbols": compared, "latest_session": str(latest)})
     result.summary.update({k: v for k, v in info.items()})
     with store.connect() as conn:
         conn.execute("DELETE FROM data_quality_issues WHERE run_id = ?", (run_id,))

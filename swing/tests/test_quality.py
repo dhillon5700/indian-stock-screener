@@ -8,7 +8,7 @@ import pytest
 
 from swing.data.calendar import TradingCalendar
 from swing.data.quality import (
-    check_frame, check_missing_sessions, check_stale, crosscheck_actions, crosscheck_bhavcopy,
+    check_frame, check_missing_sessions, check_stale, crosscheck_actions, crosscheck_bhavcopy, crosscheck_yahoo,
 )
 from swing.tests.fakes import business_days, make_cfg, stock_frame, synthetic_adjusted
 
@@ -50,16 +50,23 @@ def test_jump_without_action_is_warning_with_action_is_error(cfg):
     f.loc[20:, ["open", "high", "low", "close"]] *= 0.5            # unexplained -50%
     assert _checks(check_frame("AAA", f, cfg)) == {("large_move", "warn")}
     ex = f.loc[20, "date"]
-    assert _checks(check_frame("AAA", f, cfg, {str(ex.date())})) == {("jump_on_action_date", "error")}
+    assert _checks(check_frame("AAA", f, cfg, {str(ex.date()): 2.0})) == {("jump_on_action_date", "error")}
     f.loc[20, "split_ratio"] = 2.0                                  # Yahoo knew of the split but prices not adjusted
     assert _checks(check_frame("AAA", f, cfg)) == {("jump_on_action_date", "error")}
+
+
+def test_genuine_circuit_move_on_ex_date_is_only_a_warning(cfg):
+    f = _frame(splits={"2024-02-01": 4.0})
+    i = int(f.index[f["date"] == pd.Timestamp("2024-02-01")][0])
+    f.loc[i:, ["open", "high", "low", "close"]] *= 1.2          # correctly adjusted, then +20% (CGCL 2024-03-05)
+    assert _checks(check_frame("AAA", f, cfg)) == {("large_move", "warn")}
 
 
 def test_move_on_demerger_date_is_info(cfg):
     f = _frame()
     f.loc[20:, ["open", "high", "low", "close"]] *= 0.6
     ex = str(f.loc[20, "date"].date())
-    assert _checks(check_frame("AAA", f, cfg, None, {ex})) == {("demerger_move", "info")}
+    assert _checks(check_frame("AAA", f, cfg, None, {ex: "demerger"})) == {("event_move", "info")}
 
 
 def test_missing_sessions_inside_membership_window(cfg):
@@ -107,3 +114,14 @@ def test_bhavcopy_built_gap_without_announcement_is_flagged(cfg):
     assert _checks(issues) == {("possible_unrecorded_action", "warn")}
     ann = pd.DataFrame({"symbol": ["OLD"], "ex_date": [f.loc[30, "date"]], "ratio": [2.0]})
     assert crosscheck_actions({"OLD": f}, ann, pd.DataFrame(), cfg) == []
+
+
+def test_yahoo_disagreement_recent_is_warning_old_is_info(cfg):
+    nse = _frame(source="nse")
+    y = nse.copy()
+    y.loc[:9, "close"] *= 1.3            # old stretch where Yahoo is off (e.g. unadjusted)
+    got = crosscheck_yahoo("AAA", nse, y, date(2024, 3, 1), cfg)
+    assert _checks(got) == {("yahoo_disagrees", "info")}
+    y.loc[len(y) - 2, "close"] *= 0.9    # and a recent disagreement
+    assert _checks(crosscheck_yahoo("AAA", nse, y, date(2024, 3, 1), cfg)) == {
+        ("yahoo_disagrees", "info"), ("yahoo_disagrees_recent", "warn")}

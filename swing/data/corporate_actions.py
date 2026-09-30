@@ -78,7 +78,7 @@ def gap_candidates(rows: pd.DataFrame, cfg: Config) -> pd.DataFrame:
     return pd.DataFrame(out, columns=ACTION_COLUMNS)
 
 
-_BONUS_RE = re.compile(r"bonus\s*(?:issue)?\s*(\d+)\s*:\s*(\d+)", re.IGNORECASE)
+_BONUS_RE = re.compile(r"bonus\s*(?:issue)?\s*[-\u2013:]*\s*(\d+)\s*:\s*(\d+)", re.IGNORECASE)
 _SPLIT_RE = re.compile(
     r"split.*?from\s+r[es]\.?\s*([\d.]+)\s*/?-?.*?to\s+r[es]\.?\s*([\d.]+)", re.IGNORECASE | re.DOTALL
 )

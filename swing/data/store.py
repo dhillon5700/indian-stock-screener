@@ -65,6 +65,8 @@ CREATE TABLE IF NOT EXISTS bhavcopy_days (
     date TEXT PRIMARY KEY, format TEXT, n_rows INTEGER, fetched_at TEXT);
 CREATE TABLE IF NOT EXISTS nse_index_days (
     date TEXT PRIMARY KEY, n_rows INTEGER, fetched_at TEXT);
+CREATE TABLE IF NOT EXISTS non_sessions (
+    date TEXT PRIMARY KEY, checked_at TEXT);
 CREATE TABLE IF NOT EXISTS meta (
     key TEXT PRIMARY KEY, value TEXT);
 CREATE TABLE IF NOT EXISTS jobs (
@@ -114,11 +116,12 @@ class Store:
     def __init__(self, cfg: Config) -> None:
         self.cfg = cfg
         self.ohlcv_dir = cfg.path("paths.ohlcv_dir")
+        self.yahoo_dir = cfg.path("paths.ohlcv_yahoo_dir")
         self.index_dir = cfg.path("paths.index_dir")
         self.bhav_dir = cfg.path("paths.bhavcopy_dir")
         self.nse_index_dir = cfg.path("paths.nse_index_daily_dir")
         self.db_path = cfg.path("paths.sqlite_db")
-        for d in (self.ohlcv_dir, self.index_dir, self.bhav_dir, self.nse_index_dir, self.db_path.parent):
+        for d in (self.ohlcv_dir, self.yahoo_dir, self.index_dir, self.bhav_dir, self.nse_index_dir, self.db_path.parent):
             d.mkdir(parents=True, exist_ok=True)
         with self.connect() as conn:
             conn.executescript(SCHEMA)
@@ -155,26 +158,38 @@ class Store:
         self.upsert(table, rows)
 
     # ---------------------------------------------------------- stocks
-    def stock_path(self, symbol: str) -> Path:
-        return self.ohlcv_dir / f"{symbol_to_filename(symbol)}.parquet"
+    # kind="primary": the series every later phase uses (ohlcv/);
+    # kind="yahoo": Yahoo's copy kept for cross-checks when NSE is primary (ohlcv_yahoo/).
+    def _stock_dir(self, kind: str) -> Path:
+        if kind == "primary":
+            return self.ohlcv_dir
+        if kind == "yahoo":
+            return self.yahoo_dir
+        raise ValueError(f"unknown stock store kind {kind!r}")
 
-    def read_stock(self, symbol: str) -> Optional[pd.DataFrame]:
-        p = self.stock_path(symbol)
+    def stock_path(self, symbol: str, kind: str = "primary") -> Path:
+        return self._stock_dir(kind) / f"{symbol_to_filename(symbol)}.parquet"
+
+    def read_stock(self, symbol: str, kind: str = "primary") -> Optional[pd.DataFrame]:
+        p = self.stock_path(symbol, kind)
         return pd.read_parquet(p) if p.exists() else None
 
-    def write_stock(self, symbol: str, frame: pd.DataFrame) -> None:
-        _atomic_write_parquet(frame.sort_values("date").reset_index(drop=True), self.stock_path(symbol))
+    def write_stock(self, symbol: str, frame: pd.DataFrame, kind: str = "primary") -> None:
+        _atomic_write_parquet(frame.sort_values("date").reset_index(drop=True), self.stock_path(symbol, kind))
 
-    def merge_stock(self, symbol: str, new: pd.DataFrame) -> pd.DataFrame:
-        merged = merge_frames(self.read_stock(symbol), new, ["date"])
-        self.write_stock(symbol, merged)
+    def merge_stock(self, symbol: str, new: pd.DataFrame, kind: str = "primary") -> pd.DataFrame:
+        merged = merge_frames(self.read_stock(symbol, kind), new, ["date"])
+        self.write_stock(symbol, merged, kind)
         return merged
 
-    def stock_symbols(self) -> list[str]:
-        return sorted(filename_to_symbol(p.stem) for p in self.ohlcv_dir.glob("*.parquet"))
+    def delete_stock(self, symbol: str, kind: str = "primary") -> None:
+        self.stock_path(symbol, kind).unlink(missing_ok=True)
 
-    def last_stock_date(self, symbol: str) -> Optional[pd.Timestamp]:
-        df = self.read_stock(symbol)
+    def stock_symbols(self, kind: str = "primary") -> list[str]:
+        return sorted(filename_to_symbol(p.stem) for p in self._stock_dir(kind).glob("*.parquet"))
+
+    def last_stock_date(self, symbol: str, kind: str = "primary") -> Optional[pd.Timestamp]:
+        df = self.read_stock(symbol, kind)
         return None if df is None or df.empty else pd.Timestamp(df["date"].max())
 
     # ---------------------------------------------------------- indices

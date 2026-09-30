@@ -64,10 +64,23 @@ pytest swing/tests/test_host_app.py       # the existing Stock Screener still wo
 
 | Data | Source |
 |---|---|
-| Stock OHLCV | yfinance (`auto_adjust=False, actions=True`). `Close` is split- and bonus-adjusted. `Adj Close` also adjusts dividends, so it is ignored. |
-| Indices | yfinance for Nifty 50, Nifty 500, VIX, Bank, IT and Pharma. NSE's daily `ind_close_all` file for the other sector indices, because Yahoo returns about one bar a month for them. The two sources are cross-checked in the quality report. |
-| Delivery %, validation, delisted stocks | NSE bhavcopy in all three formats (full, UDiFF, legacy), detected from the columns |
-| Reference data | NSE constituent lists, symbol changes, holidays, board meetings (results dates, with the real announcement timestamp), split/bonus announcements, F&O ban, FII/DII |
+| **Stock OHLCV (primary)** | NSE bhavcopy in all three formats, detected from the columns, adjusted with NSE's split/bonus announcements (`sources.primary_ohlcv: nse`) |
+| Stock OHLCV (cross-check) | yfinance (`auto_adjust=False, actions=True`), stored separately in `ohlcv_yahoo/` and compared bar by bar in the quality report |
+| Indices | yfinance for Nifty 50, Nifty 500, VIX, Bank, IT and Pharma; NSE's daily `ind_close_all` file for the other sector indices (Yahoo returns about one bar a month for those). The two sources are cross-checked. |
+| Delivery %, delisted stocks | NSE bhavcopy |
+| Reference data | NSE constituent lists, symbol changes, holidays, board meetings (results dates, with the real announcement timestamp), corporate actions (split, bonus, demerger, arrangement, rights), F&O ban, FII/DII |
+
+### Why NSE is the primary price source
+
+The original design had yfinance as primary and bhavcopy for validation. On 2026-09-30, every Yahoo bar was compared with NSE's own prices: 1.22 million bars, 777 stocks, 2019 to 2026. **2.35% of the bars disagreed** by more than 0.5%. The problems were systematic, not noise:
+
+- **Wrong split records** on days with a bonus and a split together, for example BAJFINANCE 2025-06-16 (NSE 10x, Yahoo 2x), CGCL, EASEMYTRIP and CUPID.
+- **Adjustment breaks at year boundaries.** MOTILALOFS is unadjusted before 2024-01-01 even though its bonus was 2024-06-10, which puts a fake −75% day in the adjusted series. TRENT and CONCOR show the same pattern.
+- **Inconsistent demerger handling.** Yahoo adjusted RELIANCE, ITC, SIEMENS and NMDC for their demergers but did not adjust Tata Motors.
+- **Unadjusted Muhurat-session bars**, for example THYROCARE and INDIAMART in 2019 and 2020.
+- **Late publication.** 309 stocks had no bar for 2026-09-29 more than 16 hours after the close.
+
+The bhavcopy is the exchange's own record. It has every session, including weekend special sessions, delisted stocks and delivery %. Adjusting it with NSE's announcements passes every quality check. Setting `sources.primary_ohlcv: yfinance` restores the original design unchanged, including the split-repair step in `data/repair.py`.
 
 ### Price convention
 
@@ -80,13 +93,11 @@ Prices are adjusted for splits and bonuses only, not dividends. Rupee thresholds
 
 ### Corporate actions
 
-NSE's bhavcopy `PREV_CLOSE` is **not** adjusted on ex-dates. This was verified in all three formats, for example RELIANCE's bonus on 2024-10-28 and TATASTEEL's split on 2022-07-28. So:
+NSE's bhavcopy `PREV_CLOSE` is **not** adjusted on ex-dates. This was verified in all three formats, so it cannot be used to infer actions. Instead:
 
-- **Yahoo histories** are adjusted from Yahoo's split column.
-- **Bhavcopy-built histories** (delisted stocks) are adjusted from NSE's split/bonus announcements. Bonuses of preference shares (NCRPS) are excluded.
-- **Overnight gaps** that look like a split are only flagged in the quality report. They are never applied automatically.
-
-Demergers, such as Tata Motors on 2025-10-14, are neither splits nor bonuses. They appear as `large_move` warnings, and Phase 3 must handle them.
+- **Splits and bonuses** are applied from NSE's announcements, combined when several fall on one day. Bonuses of preference shares (NCRPS) and debentures are excluded. Feed errors are fixed in `data/reference/corporate_action_overrides.csv`, where every row is cited. For example, HERITGFOOD's 1:1 bonus appears in NSE's feed as "Rights 1:1 @ Premium Rs 0".
+- **Demergers, schemes of arrangement and rights issues** are recorded as events but **not** price-adjusted. A move on one of those dates is an info note in the quality report, and the backtest skips trades that span one (`events.skip_trades_spanning_events`).
+- **Overnight gaps** that look like a split but have no announcement are flagged for review. They are never applied.
 
 ### Incremental updates
 
@@ -95,8 +106,18 @@ Demergers, such as Tata Motors on 2025-10-14, are neither splits nor bonuses. Th
 - Yahoo sometimes publishes the day's bar late. The summary lists `behind_latest`, and the next run picks those bars up.
 - A failing step is logged and the run continues. Failures are listed in the summary and in `update_log`.
 - A bhavcopy 404 more than 3 days old is recorded as a holiday and never requested again.
+- Weekends are probed once for special sessions: Muhurat trading, Budget-day Saturdays and NSE's disaster-recovery drills. Nine were found since 2019. A file whose internal date doesn't match the requested date is rejected. NSE serves the previous session's file under Sunday URLs, and a couple of weekday archives are misfiled.
 - Raw downloads are cached in `storage/raw/`.
-- `--bhavcopy-full` backfills every bhavcopy, all-indices and F&O-ban day since `history.start_date`. That is about 1,900 sessions × 3 files at 0.5 s per request. Run it once; normal runs fetch only the last 30 sessions.
+- With NSE as primary, the bhavcopy history is always fetched in full on the first run. `--bhavcopy-full` additionally backfills the NSE sector-index history and the F&O-ban history since `history.start_date`. Normal runs fetch only what is missing.
+
+### Measured timings (2026-09-30, M1, home connection, NSE throttle 0.5 s)
+
+| Run | Time |
+|---|---|
+| Daily incremental update: all 829 stocks, Yahoo cross-check, quality | **39–53 s** |
+| First run, Yahoo primary (the original design) | 98 s |
+| First run, NSE primary (the bhavcopy history is required) | about 30 min, estimated from the measured per-day rate: roughly 1,900 bhavcopy days and about 800 weekend probes at the 0.5 s throttle. This is over the 20-minute target. Lowering `sources.nse.throttle_seconds` would shorten it, but NSE may block faster clients. |
+| `--bhavcopy-full` sector-index and F&O-ban history | about 32 min, once |
 
 ### Survivorship bias
 

@@ -42,10 +42,16 @@ class Variant:
     partials: list[dict]
     stop_method: str
     regime_filter: bool
+    # optional overrides (pre-registered experiments); None = use config
+    time_stop: Optional[int] = None
+    atr_mult: Optional[float] = None
+    min_turnover_cr: Optional[float] = None
+    momentum_rank_max: Optional[int] = None
+    tag: Optional[str] = None
 
     @property
     def label(self) -> str:
-        return f"{self.name}|{self.stop_method}|regime_{'on' if self.regime_filter else 'off'}"
+        return self.tag or f"{self.name}|{self.stop_method}|regime_{'on' if self.regime_filter else 'off'}"
 
 
 @dataclass
@@ -98,10 +104,10 @@ class Backtester:
         self.max_sector = int(pf["max_per_sector"])
         self.max_frac = float(pf["max_position_frac"])
         self.month_limit = float(pf["monthly_loss_limit"])
-        self.atr_mult = float(rk["atr_stop_multiple"])
+        self.atr_mult = float(variant.atr_mult if variant.atr_mult is not None else rk["atr_stop_multiple"])
         self.struct_buf = float(rk["structure_stop_buffer"])
         self.min_stop, self.max_stop = float(rk["min_stop_distance"]), float(rk["max_stop_distance"])
-        self.time_stop = int(rk["time_stop_sessions"])
+        self.time_stop = int(variant.time_stop if variant.time_stop is not None else rk["time_stop_sessions"])
         self.stop_first = rk["same_bar_stop_and_target"] == "stop"
         self.max_gap = float(bt["max_entry_gap_above_signal_close"])
         self.skip_below_stop = bool(bt["skip_if_open_below_stop"])
@@ -223,6 +229,12 @@ class Backtester:
                             skip("max_positions"); continue
                         if blocked:
                             skip("monthly_loss_limit"); continue
+                        if self.v.min_turnover_cr is not None and not (c.avg_turnover_cr >= self.v.min_turnover_cr):
+                            skip("below_variant_turnover_floor"); continue
+                        if self.v.momentum_rank_max is not None:
+                            mr = getattr(c, "mom_rank", float("nan"))
+                            if not (mr <= self.v.momentum_rank_max):
+                                skip("outside_momentum_top"); continue
                         size_mult = 1.0
                         if self.v.regime_filter:
                             if regime in ("below_long", "unknown"):

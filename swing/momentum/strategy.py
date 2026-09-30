@@ -232,3 +232,32 @@ def price_matrices(data: BacktestData) -> tuple[pd.DataFrame, pd.DataFrame, pd.D
     opens = pd.DataFrame({s: b["open"] for s, b in data.bars.items()}).reindex(idx)
     turnover = pd.DataFrame({s: b["avg_turnover_cr"] for s, b in data.bars.items()}).reindex(idx)
     return closes, opens, turnover
+
+
+def daily_momentum_ranks(closes: pd.DataFrame, turnover: pd.DataFrame, member: pd.DataFrame,
+                         cfg: Config) -> pd.DataFrame:
+    """Momentum rank of every member on every date (1 = strongest), vectorised.
+
+    Row ``t`` uses data up to ``t`` only and equals ``momentum_scores(..., asof=t)`` ranks.
+    ``member`` is a boolean date x symbol frame of point-in-time membership.
+    """
+    m = cfg["momentum"]
+    skip = int(m["skip_recent_months"]) * 21
+    vol_n = int(m["volatility_sessions"])
+    min_hist = int(m["min_history_sessions"])
+    vol = closes.pct_change(fill_method=None).rolling(vol_n, min_periods=vol_n).std() * np.sqrt(252)
+    valid = (closes.notna().astype(int).rolling(min_hist, min_periods=min_hist).sum() == min_hist)
+    valid &= turnover >= float(m["min_avg_turnover_cr"])
+    valid &= member.reindex_like(closes).fillna(False).astype(bool)
+    total = None
+    for k in m["lookback_months"]:
+        n = int(k) * 21
+        s = (closes.shift(skip) / closes.shift(skip + n) - 1) / vol
+        s = s.where(valid & np.isfinite(s))
+        mu = s.mean(axis=1)
+        sd = s.std(axis=1, ddof=0).replace(0, np.nan)
+        z = s.sub(mu, axis=0).div(sd, axis=0).where(s.notna())
+        z = z.where(~(s.notna() & sd.isna().to_numpy()[:, None]), 0.0)
+        part = float(m["lookback_weights"][f"m{int(k)}"]) * z
+        total = part if total is None else total + part
+    return total.rank(axis=1, ascending=False, method="first")

@@ -177,3 +177,20 @@ def test_momentum_runs_and_is_served(world):
         assert got["run_id"] == out["run_id"]
         html = c.get("/momentum", params={"format": "html"})
         assert html.status_code == 200 and DISCLAIMER in html.text
+
+
+def test_preregistered_experiment_runs_and_applies_decision_rule(world):
+    cfg, store, d, membership = world
+    cfg2 = cfg.with_overrides({
+        "experiments.swing_cost_aware_v1.selection": {"start": "2023-06-01", "end": "2024-03-29"},
+        "experiments.swing_cost_aware_v1.validation": {"start": "2024-04-01", "end": str(d)},
+        "momentum.min_history_sessions": 60, "momentum.lookback_months": [1, 2],
+        "momentum.lookback_weights": {"m1": 0.5, "m2": 0.5}, "momentum.volatility_sessions": 40})
+    ctx = services.Context(cfg2, Store(cfg2), None, None, None)
+    out = services.experiment(ctx, "swing_cost_aware_v1")
+    assert out["disclaimer"] == DISCLAIMER and "baseline" in out["selection_results"]
+    assert set(out["selection_results"]) == {"baseline", "long_hold", "wide_3r", "liquid_25cr", "momentum_top50",
+                                             "combo_trail", "combo_wide"}
+    assert out["holdout"].startswith("not run")
+    v = out["verdict"]
+    assert v["chosen"] is None or v["chosen"] in out["eligible"]

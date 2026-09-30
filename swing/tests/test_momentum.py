@@ -97,3 +97,19 @@ def test_short_and_long_term_tax(cfg):
     assert bt._tax(2023) == pytest.approx(0.2 * 100_000 + 0.125 * (300_000 - 125_000))
     bt.gains = {2023: (-50_000.0, 300_000.0)}                             # short-term loss offsets long-term gain
     assert bt._tax(2023) == pytest.approx(0.125 * (250_000 - 125_000))
+
+
+def test_daily_ranks_match_point_in_time_scores(cfg):
+    from swing.momentum.strategy import daily_momentum_ranks
+
+    c = paths({"A": 0.003, "B": 0.002, "C": 0.001, "D": 0.0, "E": -0.001}, seed=4)
+    tv = pd.DataFrame(50.0, index=c.index, columns=c.columns)
+    member = pd.DataFrame(True, index=c.index, columns=c.columns)
+    member.loc[c.index[500]:, "E"] = False                                  # E leaves the index
+    ranks = daily_momentum_ranks(c, tv, member, cfg)
+    for i in (300, 450, 600, 900):
+        asof = c.index[i]
+        mem = set(member.columns[member.loc[asof]])
+        sc = momentum_scores(c, tv, mem, asof, cfg).set_index("symbol")["rank"]
+        got = ranks.loc[asof].dropna()
+        assert dict(got.astype(int)) == dict(sc.astype(int)), asof

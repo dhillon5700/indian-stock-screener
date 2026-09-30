@@ -9,7 +9,7 @@ This module lives inside Stock Screener. All of its code is in `swing/` and its 
 | 1. Data layer | built |
 | 2. Indicators and setup scanner | built |
 | 3. Rule-based backtest | built |
-| 4. Momentum benchmark | not started |
+| 4. Momentum benchmark | built |
 | 5. ML layer | not started |
 | 6. Daily pipeline, single-stock analysis | not started |
 | 7. Tracking and retraining | not started |
@@ -34,6 +34,8 @@ python -m swing.main universe --date 2023-06-30
 python -m swing.main quality
 python -m swing.main scan [--date 2024-03-15]      # setups on a date (default: latest session)
 python -m swing.main backtest [--variant fixed_2r] [--stop atr] [--regime on]   # rule-based backtest grid
+python -m swing.main backtest --experiment swing_cost_aware_v1                  # a pre-registered experiment
+python -m swing.main momentum                                                   # momentum benchmark
 ```
 
 `serve` uses Streamlit's ASGI `App` to mount the API at `/swing` next to the unchanged `ui/app.py`. `App` is experimental in Streamlit. If a future release drops it, run the two servers separately: `streamlit run ui/app.py` and `uvicorn swing.api:app --port 8502`.
@@ -50,6 +52,7 @@ All endpoints return JSON. Add `?format=html` to get a mobile-friendly page. Eve
 | GET | `/swing/universe?date=YYYY-MM-DD` | Point-in-time Nifty 500, with cap bucket and sector |
 | GET | `/swing/scan?date=YYYY-MM-DD` | Setups that pass the trend filter on that date, with stops, targets, RS rank and event notes |
 | POST | `/swing/backtest?variant=&stop=&regime=&start=&end=` | Starts the backtest grid (or part of it) as a background job |
+| POST / GET | `/swing/momentum` | Runs the momentum benchmark as a job (POST), or returns the latest result, JSON or `?format=html` (GET) |
 | GET | `/swing/backtest`, `/swing/backtest/{run_id}` | Lists runs, or returns one run's summary (`?format=html` returns the full report) |
 | GET | `/swing/` | Module home |
 
@@ -244,6 +247,39 @@ Starting capital is ₹10 lakh. Every leg pays charges and slippage.
 | vcp | 2837 | 24% | -0.040 | -0.088 to +0.008 |
 
 **As specified, the setups have no edge after costs over this period** (all signals: mean -0.015R). They made money in the bull years 2020, 2021 and 2023, and lost in 2022 and 2024–26. The 2R target is hit about 22% of the time; breaking even needs about 33%, plus costs. Among signals, higher RS rank did not do better: the lowest quartile did best. No variant trips the leakage flags. Phase 5 will test whether a model can pick the profitable subset. The baseline to beat is this report.
+
+## Momentum benchmark (Phase 4)
+
+**Rules** (`momentum/strategy.py`):
+
+- **Rebalance** monthly, at the open of the first session of each month.
+- **Ranking** uses closes up to the previous session, over the point-in-time Nifty 500 members with at least ₹10 crore average turnover and 273 sessions of history. The score is the 6- and 12-month return, skipping the most recent month, divided by annualised volatility. Each is z-scored across that day's members and the two are averaged.
+- **Holdings:** the top 25 at equal weight. A holding is sold when its rank drops below 50 or it leaves the index, and new positions are sized at equity ÷ 25.
+- **Costs and events:** the same charges and slippage as the swing backtest, and the same forced exit before a demerger, arrangement or rights ex-date.
+- **Tax** per financial year: 20% STCG on holdings kept under a year, and 12.5% LTCG above ₹1.25 lakh on longer ones. Short-term losses may offset long-term gains.
+
+**Result, 2020-01-01 to 2026-09-29:** 24.0% CAGR pre-tax and **22.4% post-tax**, with a −33% maximum drawdown and a Sharpe of 0.73. It averaged 2.0% a month and 62% of months were positive. It made about 65 buys a year, and positions were held 137 days on average.
+
+- **Against the swing strategy:** the best swing variant made 5.1% post-tax; Nifty 50 made 8.8% post-tax.
+- **Sanity check:** its monthly returns correlate 0.82 with NSE's Nifty200 Momentum 30 and 0.92 with Nifty Alpha 50 (price indices, no costs: 15.7% and 23.1% CAGR). So the implementation behaves like real momentum.
+- **Not a smooth ride:** it made 32.6% a year post-tax in 2020–2024, then **−20.4% annualised from 2025-01 to 2026-03**, when Nifty made −5.2%.
+
+## Pre-registered swing experiment `swing_cost_aware_v1`
+
+The variants, date splits and decision rule are in `config.yaml` under `experiments` and were committed before the run (commit e175b9e). The selection period is 2020–2024, validation is 2025-01 to 2026-03, and the holdout (2026-04 onwards) is reserved for Phase 5 and was not run.
+
+| Variant (selection, post-tax) | Trades | CAGR | Sharpe | Max DD |
+|---|---:|---:|---:|---:|
+| baseline (fixed 2R, 2×ATR, regime on) | 544 | 5.5% | 0.01 | −35.8% |
+| long_hold (ATR trail, 60 sessions) | 260 | **11.5%** | **0.36** | −25.7% |
+| wide_3r (3×ATR, 3R, 40 sessions) | 229 | 4.6% | −0.10 | −20.2% |
+| liquid_25cr | 520 | 5.3% | −0.01 | −25.6% |
+| momentum_top50 | 470 | 0.4% | −0.39 | −31.9% |
+| combo_trail | 230 | −3.3% | −0.66 | −45.6% |
+| combo_wide | 128 | −1.9% | −1.13 | −24.7% |
+| Nifty 50 buy and hold | | 12.9% | 0.40 | −38.4% |
+
+**Verdict: no variant qualified.** The rule chose `long_hold`, but on validation it made −11.6% against the baseline's −10.1% and Nifty's −5.2%. Adding a momentum filter to the swing setups made them worse.
 
 ## Storage layout (git-ignored)
 

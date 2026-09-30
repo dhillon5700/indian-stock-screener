@@ -200,3 +200,11 @@ def momentum(ctx: Context, run: bool = False, start: Optional[date] = None, end:
     if got is None:
         raise NotReadyError("no momentum run yet: run `python -m swing.main momentum` or POST /swing/momentum")
     return _wrap(got)
+
+
+
+def experiment(ctx: Context, name: str) -> dict:
+    """Run a pre-registered experiment from ``experiments.<name>`` in config.yaml."""
+    from swing.backtest.experiments import run_experiment
+
+    return _wrap(run_experiment(ctx.store, ctx.cfg, name))

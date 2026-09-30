@@ -60,6 +60,7 @@ def main(argv: list[str] | None = None) -> int:
     bt.add_argument("--start", type=date.fromisoformat)
     bt.add_argument("--end", type=date.fromisoformat)
     bt.add_argument("--refresh", action="store_true", help="rebuild the cached signal history")
+    bt.add_argument("--experiment", help="run a pre-registered experiment from config `experiments`")
     sc = sub.add_parser("scan", help="setups on a date (default: latest session)")
     sc.add_argument("--date", type=date.fromisoformat)
     sc.add_argument("--symbols", help="comma-separated symbols")
@@ -118,6 +119,26 @@ def main(argv: list[str] | None = None) -> int:
                 for k, c in out["correlation_with_nse_indices"].items():
                     print(f"  correlation with {k}: {c['monthly_return_correlation']:.2f} over {c['months']} months")
                 print(f"  yearly (post-tax): { {k: round(100 * v, 1) for k, v in p['yearly_returns'].items()} }")
+            return 0
+        if args.command == "backtest" and args.experiment:
+            out = services.experiment(ctx, args.experiment)
+            _print(out, args.json)
+            if not args.json:
+                sel, pre = out["selection_results"], out["pre_registered"]
+                print(f"experiment {out['experiment']}  selection {pre['selection']['start']}..{pre['selection']['end']}")
+                print(f"  {'variant':<16}{'trades':>7}{'win':>6}{'expR':>7}{'CAGR post':>11}{'Sharpe':>8}{'maxDD':>8}{'avg mo':>8}")
+                for k, r in sel.items():
+                    p = r["post_tax"]
+                    print(f"  {k:<16}{p['trades']:>7}{100 * (p['win_rate'] or 0):>5.0f}%{(p['expectancy_r'] or 0):>7.3f}"
+                          f"{100 * p['cagr']:>10.1f}%{p['sharpe']:>8.2f}{100 * p['max_drawdown']:>7.1f}%"
+                          f"{100 * p['avg_monthly_return']:>7.2f}%")
+                n = out["selection_benchmarks"]["nifty50_buy_hold_post_tax"]
+                print(f"  {'nifty50 (post-tax)':<16}{'':>7}{'':>6}{'':>7}{100 * n['cagr']:>10.1f}%{n['sharpe']:>8.2f}{100 * n['max_drawdown']:>7.1f}%")
+                print(f"  eligible (Sharpe > baseline): {out['eligible']}")
+                for k, r in out["validation_results"].items():
+                    p = r["post_tax"]
+                    print(f"  validation {k:<16} CAGR post-tax {100 * p['cagr']:.1f}%  Sharpe {p['sharpe']:.2f}  trades {p['trades']}")
+                print(f"  VERDICT: {out['verdict']}")
             return 0
         if args.command == "backtest":
             out = services.backtest(

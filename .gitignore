@@ -50,3 +50,6 @@ Thumbs.db
 
 # Claude Code
 .claude/
+
+# Swing module data (never committed)
+swing/storage/

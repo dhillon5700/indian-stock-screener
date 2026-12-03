@@ -1,0 +1,75 @@
+{% extends "base.html" %}
+{% block title %}Backtest{% endblock %}
+{% block heading %}Backtest {{ data.run_id }} ({{ data.period.start }} to {{ data.period.end }}){% endblock %}
+{% block content %}
+{% set h = data.headline_detail %}
+<div class="card">
+  <h2 style="margin-top:0;font-size:1.1rem">Headline: {{ data.headline }}</h2>
+  <div class="grid">
+    <div class="stat"><span class="muted">Avg month (post-tax)</span><b>{{ h.post_tax.avg_monthly_return|pct(2) }}</b></div>
+    <div class="stat"><span class="muted">Goal</span><b>3-4%/month</b></div>
+    <div class="stat"><span class="muted">CAGR pre-tax</span><b>{{ h.pre_tax.cagr|pct }}</b></div>
+    <div class="stat"><span class="muted">CAGR post-tax</span><b>{{ h.post_tax.cagr|pct }}</b></div>
+    <div class="stat"><span class="muted">Max drawdown</span><b class="err">{{ h.post_tax.max_drawdown|pct }}</b></div>
+    <div class="stat"><span class="muted">Sharpe</span><b>{{ h.post_tax.sharpe|num }}</b></div>
+    <div class="stat"><span class="muted">Positive months</span><b>{{ h.post_tax.pct_positive_months|pct(0) }}</b></div>
+    <div class="stat"><span class="muted">Trades</span><b>{{ h.pre_tax.trade_stats.trades }}</b></div>
+  </div>
+</div>
+<div class="card"><img alt="equity curves" style="max-width:100%" src="data:image/png;base64,{{ charts.equity_png }}"></div>
+<div class="card table-wrap">
+  <h2 style="margin-top:0;font-size:1.1rem">All variants</h2>
+  <table>
+    <tr><th>Variant</th><th>Trades</th><th>Win</th><th>PF</th><th>Exp. R</th><th>CAGR pre</th><th>CAGR post</th>
+        <th>Avg month post</th><th>% +months</th><th>Max DD</th><th>Sharpe</th><th>Flags</th></tr>
+    {% for v in data.variants %}
+    <tr {% if v.variant == data.headline %}style="font-weight:700"{% endif %}><td>{{ v.variant }}</td><td>{{ v.trades }}</td>
+      <td>{{ v.win_rate|pct(0) }}</td><td>{{ v.profit_factor|num }}</td><td>{{ v.expectancy_r|num(3) }}</td>
+      <td>{{ v.cagr_pre_tax|pct }}</td><td>{{ v.cagr_post_tax|pct }}</td><td>{{ v.avg_month_post_tax|pct(2) }}</td>
+      <td>{{ v.pct_positive_months|pct(0) }}</td><td>{{ v.max_drawdown|pct }}</td><td>{{ v.sharpe|num }}</td>
+      <td class="err">{{ v.flags|join("; ") }}</td></tr>
+    {% endfor %}
+  </table>
+</div>
+<div class="card table-wrap">
+  <h2 style="margin-top:0;font-size:1.1rem">Benchmarks</h2>
+  <table><tr><th>Benchmark</th><th>Final equity</th><th>CAGR</th><th>Max DD</th><th>Sharpe</th><th>Avg month</th></tr>
+  {% for k, b in data.benchmarks | dictsort %}
+    <tr><td>{{ k }}</td><td>{{ b.final_equity|num(0) }}</td><td>{{ b.cagr|pct }}</td><td>{{ b.max_drawdown|pct }}</td>
+        <td>{{ b.sharpe|num }}</td><td>{{ b.avg_monthly_return|pct(2) }}</td></tr>
+  {% endfor %}</table>
+  <p class="muted">Momentum benchmark: Phase 4.</p>
+</div>
+<div class="card table-wrap">
+  <h2 style="margin-top:0;font-size:1.1rem">Headline by setup / regime / year (pre-tax trades)</h2>
+  <table><tr><th>Group</th><th>Trades</th><th>Win</th><th>Avg win</th><th>Avg loss</th><th>PF</th><th>Exp. R</th><th>Exp. %</th><th>Hold</th></tr>
+  {% for title, grp in [("setup", h.by_setup), ("regime", h.by_regime), ("exit year", h.by_exit_year)] %}
+    {% for k, s in grp | dictsort %}
+    <tr><td>{{ title }}: {{ k }}</td><td>{{ s.trades }}</td><td>{{ s.win_rate|pct(0) }}</td><td>{{ s.avg_win_pct|pct }}</td>
+        <td>{{ s.avg_loss_pct|pct }}</td><td>{{ s.profit_factor|num }}</td><td>{{ s.expectancy_r|num(3) }}</td>
+        <td>{{ s.expectancy_pct|pct(2) }}</td><td>{{ s.avg_holding_sessions|num(1) }}</td></tr>
+    {% endfor %}
+  {% endfor %}</table>
+</div>
+<div class="card table-wrap">
+  <h2 style="margin-top:0;font-size:1.1rem">Signal study: every signal traded on its own (net of costs)</h2>
+  {% set ss = data.signal_study %}
+  <table><tr><th>Setup</th><th>Signals</th><th>Target hit</th><th>Mean net R</th><th>95% CI (R)</th><th>Mean net %</th><th>Median sessions</th></tr>
+  {% for k, s in ss.by_setup | dictsort %}
+    <tr><td>{{ k }}</td><td>{{ s.signals }}</td><td>{{ s.hit_rate|pct(0) }}</td><td>{{ s.mean_r_net|num(3) }}</td>
+        <td>{% if s.ci95_r %}{{ s.ci95_r[0]|num(3) }} .. {{ s.ci95_r[1]|num(3) }}{% endif %}</td>
+        <td>{{ s.mean_ret_net|pct(2) }}</td><td>{{ s.median_sessions|num(0) }}</td></tr>
+  {% endfor %}
+  {% if ss.all %}<tr style="font-weight:700"><td>all</td><td>{{ ss.all.signals }}</td><td>{{ ss.all.hit_rate|pct(0) }}</td>
+      <td>{{ ss.all.mean_r_net|num(3) }}</td><td>{{ ss.all.ci95_r[0]|num(3) }} .. {{ ss.all.ci95_r[1]|num(3) }}</td>
+      <td>{{ ss.all.mean_ret_net|pct(2) }}</td><td>{{ ss.all.median_sessions|num(0) }}</td></tr>{% endif %}
+  </table>
+  <details><summary>By setup and year</summary><table><tr><th>Setup | year</th><th>Signals</th><th>Target hit</th><th>Mean net R</th></tr>
+  {% for k, s in ss.by_setup_year | dictsort %}<tr><td>{{ k }}</td><td>{{ s.signals }}</td><td>{{ s.hit_rate|pct(0) }}</td><td>{{ s.mean_r_net|num(3) }}</td></tr>{% endfor %}
+  </table></details>
+</div>
+<div class="card"><img alt="monthly returns" style="max-width:100%" src="data:image/png;base64,{{ charts.monthly_png }}"></div>
+<div class="card"><h2 style="margin-top:0;font-size:1.1rem">How this was run</h2>
+  <ul>{% for n in data.notes %}<li>{{ n }}</li>{% endfor %}</ul>
+  <p class="muted">Entries skipped (headline): {{ h.skips }}</p></div>
+{% endblock %}

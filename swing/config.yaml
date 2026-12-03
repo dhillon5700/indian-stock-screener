@@ -1,0 +1,531 @@
+# swing/config.yaml — NSE swing research module.
+# Every threshold, cost, path and switch for the swing module lives here.
+# The loader fails loudly on any missing key: there are no defaults in code.
+# Fractions are decimals (0.25 = 25%). Rupee amounts are INR; "_cr" = crore.
+# "sessions" = NSE trading sessions.
+
+meta:
+  config_version: 1
+  disclaimer: "Educational research tool, not investment advice."
+  timezone: Asia/Kolkata
+  random_seed: 42
+
+paths:                                   # relative to the Stock Screener repo root
+  storage_root: swing/storage            # git-ignored
+  ohlcv_dir: swing/storage/parquet/ohlcv
+  ohlcv_yahoo_dir: swing/storage/parquet/ohlcv_yahoo   # Yahoo copy for cross-checks (when NSE is primary)
+  index_dir: swing/storage/parquet/indices
+  bhavcopy_dir: swing/storage/parquet/bhavcopy
+  nse_index_daily_dir: swing/storage/parquet/nse_index_daily
+  features_dir: swing/storage/parquet/features
+  sqlite_db: swing/storage/db.sqlite
+  raw_cache_dir: swing/storage/raw
+  logs_dir: swing/storage/logs
+  reports_dir: swing/storage/reports
+  models_dir: swing/storage/models
+  positions_file: swing/storage/positions.csv    # you maintain this (or via PUT /swing/positions)
+  index_changes_csv: swing/data/reference/index_changes.csv
+  symbol_changes_extra_csv: swing/data/reference/symbol_changes_extra.csv
+  corporate_action_overrides_csv: swing/data/reference/corporate_action_overrides.csv
+
+logging:
+  level: INFO
+  file_max_mb: 10
+  file_backups: 5
+
+# ---------------------------------------------------------------- Phase 1: data
+history:
+  start_date: 2019-01-01          # 5y of evaluable history + ~1y warm-up for SMA200 / 52w
+  min_years_required: 5
+
+universe:
+  base_index: nifty500
+  indices: [nifty500, nifty50, niftynext50, niftymidcap150, niftysmallcap250]
+  cap_buckets:                    # priority order: first match wins
+    - {index: nifty50, bucket: nifty50}
+    - {index: niftynext50, bucket: next50}
+    - {index: niftymidcap150, bucket: midcap}
+    - {index: niftysmallcap250, bucket: smallcap}
+  outside_bucket_label: other     # Nifty 500 member in none of the above
+  keep_series: [EQ, BE, BZ, RR, IV]   # RR = REITs, IV = InvITs (in NIFTY indices from 2026-09-30)
+  placeholder_symbol_prefixes: [DUMMY]   # NSE demerger placeholders in constituent lists; not tradable
+  change_log_audited_from: 2019-01-01   # audited 2026-09-30 (see data/reference/README.md);
+                                  # while null, every run prints the survivorship-bias warning
+  unknown_sector_label: Unknown
+
+calendar:
+  session_complete_after_ist: "16:30"   # before this on a trading day, latest session = previous one
+  holiday_404_min_age_days: 3           # bhavcopy 404 older than this => holiday, never re-requested
+
+sources:
+  # Stock prices: nse = NSE bhavcopy adjusted with NSE split/bonus announcements (Yahoo kept as a
+  # cross-check); yfinance = Yahoo primary (the original design). Switched to nse on 2026-09-30 after
+  # a full-history comparison found Yahoo systematically wrong for NSE stocks (see README "Why NSE is
+  # the primary price source"). Setting yfinance restores the previous behaviour exactly.
+  primary_ohlcv: nse
+  validation: bhavcopy
+  yfinance:
+    suffix: ".NS"
+    batch_size: 50
+    max_retries: 4
+    empty_response_retries: 1     # an empty result is usually "no data" (delisted / not yet published), not an outage
+    backoff_seconds: [2, 5, 15, 30]
+    timeout_seconds: 60
+    pause_between_batches_seconds: 1.0
+  # primary: yahoo = full history via yfinance; nse = built from NSE's daily all-indices
+  # file (ind_close_all_DDMMYYYY.csv). Verified live 2026-09-30: Yahoo returns ~1 bar/month
+  # for the nse-primary tickers below, so they come from NSE. nse_name is always stored too,
+  # and yahoo-primary indices are cross-checked against it in the quality report.
+  indices:
+    nifty50:           {primary: yahoo, yahoo: "^NSEI",      nse_name: "Nifty 50"}
+    nifty500:          {primary: yahoo, yahoo: "^CRSLDX",    nse_name: "Nifty 500"}
+    india_vix:         {primary: yahoo, yahoo: "^INDIAVIX",  nse_name: "India VIX"}
+    nifty_bank:        {primary: yahoo, yahoo: "^NSEBANK",   nse_name: "Nifty Bank"}
+    nifty_it:          {primary: yahoo, yahoo: "^CNXIT",     nse_name: "Nifty IT"}
+    nifty_pharma:      {primary: yahoo, yahoo: "^CNXPHARMA", nse_name: "Nifty Pharma"}
+    nifty_auto:        {primary: nse, yahoo: null, nse_name: "Nifty Auto"}
+    nifty_fmcg:        {primary: nse, yahoo: null, nse_name: "Nifty FMCG"}
+    nifty_metal:       {primary: nse, yahoo: null, nse_name: "Nifty Metal"}
+    nifty_realty:      {primary: nse, yahoo: null, nse_name: "Nifty Realty"}
+    nifty_energy:      {primary: nse, yahoo: null, nse_name: "Nifty Energy"}
+    nifty_psu_bank:    {primary: nse, yahoo: null, nse_name: "Nifty PSU Bank"}
+    nifty_media:       {primary: nse, yahoo: null, nse_name: "Nifty Media"}
+    nifty_infra:       {primary: nse, yahoo: null, nse_name: "Nifty Infrastructure"}
+    nifty_fin_service: {primary: nse, yahoo: null, nse_name: "Nifty Financial Services"}
+    # factor indices (comparison only; NSE price indices, no costs)
+    nifty200_momentum30: {primary: nse, yahoo: null, nse_name: "Nifty200 Momentum 30"}
+    nifty_alpha50:       {primary: nse, yahoo: null, nse_name: "Nifty Alpha 50"}
+  sector_index_map:               # NSE "Industry" (constituent list) -> sector index key
+    "Financial Services": nifty_fin_service
+    "Information Technology": nifty_it
+    "Healthcare": nifty_pharma
+    "Automobile and Auto Components": nifty_auto
+    "Fast Moving Consumer Goods": nifty_fmcg
+    "Metals & Mining": nifty_metal
+    "Realty": nifty_realty
+    "Oil Gas & Consumable Fuels": nifty_energy
+    "Power": nifty_energy
+    "Media Entertainment & Publication": nifty_media
+    "Construction": nifty_infra
+    "Construction Materials": nifty_infra
+    "Telecommunication": nifty_infra
+  sector_index_fallback: nifty500 # sectors with no dedicated index
+  nse:
+    throttle_seconds: 0.5
+    timeout_seconds: 20
+    max_retries: 3
+    backoff_seconds: [2, 5, 15]
+    home_url: "https://www.nseindia.com/"
+    user_agent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36"
+    udiff_start_date: 2024-07-08
+    legacy_end_date: 2024-07-05
+    urls:
+      bhav_full: "https://nsearchives.nseindia.com/products/content/sec_bhavdata_full_{ddmmyyyy}.csv"
+      bhav_udiff: "https://nsearchives.nseindia.com/content/cm/BhavCopy_NSE_CM_0_0_0_{yyyymmdd}_F_0000.csv.zip"
+      bhav_legacy: "https://nsearchives.nseindia.com/content/historical/EQUITIES/{yyyy}/{MON}/cm{dd}{MON}{yyyy}bhav.csv.zip"
+      constituents: "https://nsearchives.nseindia.com/content/indices/ind_{index}list.csv"
+      index_close_all: "https://nsearchives.nseindia.com/content/indices/ind_close_all_{ddmmyyyy}.csv"
+      symbol_changes: "https://nsearchives.nseindia.com/content/equities/symbolchange.csv"
+      fno_ban: "https://nsearchives.nseindia.com/archives/fo/sec_ban/fo_secban_{ddmmyyyy}.csv"
+      holidays: "https://www.nseindia.com/api/holiday-master?type=trading"
+      board_meetings: "https://www.nseindia.com/api/corporate-board-meetings?index=equities&from_date={from}&to_date={to}"
+      corporate_actions: "https://www.nseindia.com/api/corporates-corporateActions?index=equities&from_date={from}&to_date={to}"
+      fii_dii: "https://www.nseindia.com/api/fiidiiTradeReact"
+    api_window_days: 30           # date-range NSE API calls are chunked into windows of this size
+  upstox:
+    enabled: false                # stub only
+
+corporate_actions:
+  # Verified live 2026-09-30: NSE bhavcopy PREV_CLOSE is NOT adjusted on ex-dates (all three
+  # formats), so bhavcopy-built histories are adjusted from NSE announcements. Price gaps are
+  # only used to *flag* possible unrecorded actions: close[t-1] / open[t] >= gap_min_ratio that
+  # snaps to a simple fraction.
+  gap_min_ratio: 1.4
+  max_denominator: 10
+  snap_tolerance: 0.03
+
+update:
+  overlap_sessions: 1
+  overlap_change_threshold: 0.005 # overlap bar moved > 0.5% => re-download full history
+  redownload_on_new_split: true
+  bhavcopy_recent_sessions: 30    # normal runs: recent bhavcopy for delivery % + cross-check
+  bhavcopy_full_backfill: false   # CLI --bhavcopy-full (also backfills delisted stocks, NSE sector
+                                  # indices and F&O ban history)
+  reference_lookback_days: 30     # normal runs re-pull corporate actions / board meetings this far back
+  collect:
+    delivery: true
+    fii_dii: true
+    results_calendar: true
+    fno_ban: true
+    corporate_actions: true
+  repair_split_mismatches: true      # rebuild Yahoo symbols whose split record contradicts NSE (see data/repair.py)
+  repair_min_coverage: 0.95
+  repair_agreement_tolerance: 0.005
+  results_announce_lead_sessions: 5   # when announced_at is unknown, assume LODR minimum notice
+  results_purpose_keywords: ["financial result", "audited result", "quarterly result"]
+  corporate_action_exclude_keywords: ["ncrps", "preference", "debenture", "warrant"]
+
+quality:
+  max_daily_move: 0.20
+  missing_sessions_warn_frac: 0.02
+  stale_after_sessions: 3
+  crosscheck_sample_size: 25
+  crosscheck_sessions: 30
+  crosscheck_close_tolerance: 0.005
+  crosscheck_volume_tolerance: 0.05
+  crosscheck_ratio_tolerance: 0.015   # inferred vs announced split/bonus ratio
+  index_crosscheck_tolerance: 0.005   # Yahoo vs NSE index close
+
+# ------------------------------------------------------ Phase 2: indicators + scanner
+indicators:
+  ema_periods: [20, 50]
+  sma_periods: [50, 150, 200]
+  rsi_period: 14
+  atr_period: 14
+  avg_volume_sessions: 20
+  avg_turnover_sessions: 20
+  high_low_sessions: 252          # 52 weeks
+  rs_lookback_sessions: {m3: 63, m6: 126}
+  rs_benchmark: nifty50
+  rs_rank_weights: {m3: 0.5, m6: 0.5}   # RS score = weighted relative returns; ranked 0-100 across that day's universe
+  range_contraction: {short_sessions: 10, long_sessions: 50}
+  swing_low_lookback_sessions: 10
+  history_sessions_for_scan: 400        # sessions loaded per stock for a single-date scan (>= 252 + cup length)
+  # volume ratio = today's volume / average of the PRIOR avg_volume_sessions (today excluded)
+
+trend_filter:
+  enabled: true
+  require_sma_stack: true         # SMA50 > SMA150 > SMA200
+  sma200_rising_sessions: 20
+  max_below_52w_high: 0.25
+  min_above_52w_low: 0.25
+  min_avg_turnover_cr: 10
+  min_price_raw: 50               # uses raw (as-traded) close
+
+setups:
+  breakout:
+    enabled: true
+    lookback_high_sessions: 20    # prior 20-day high, excluding today
+    min_volume_ratio: 1.5
+    min_close_location: 0.60      # (close-low)/(high-low) >= 0.60, i.e. top 40% of range
+    max_extension_above_level: 0.05
+  pullback:
+    enabled: true
+    ema_periods: [20, 50]
+    touch_window_sessions: 3
+    touch_tolerance: 0.01
+    max_close_below_ema: 0.03
+    require_bullish_candle: true  # close > open
+    require_close_above_prior_high: true
+    rsi_min: 40
+    rsi_max: 65
+  cup_handle:
+    enabled: true
+    sessions_per_week: 5
+    cup_min_weeks: 6
+    cup_max_weeks: 26
+    cup_depth_min: 0.12
+    cup_depth_max: 0.35
+    bottom_exclusion_frac: 0.25   # cup bottom not in first/last 25% of cup
+    rim_tolerance: 0.05
+    handle_min_weeks: 1
+    handle_max_weeks: 5
+    handle_max_depth: 0.12
+    handle_in_upper_half: true
+    handle_volume_declining: true # handle avg volume < cup right-side avg volume
+    breakout_min_volume_ratio: 1.3
+    pivot_window_sessions: 5      # local-extrema detection for rims
+    shape_basis: close            # close | intraday: rims, depths and handle shape measured on closing prices
+                                  # (a one-day spike cannot form a rim); the trigger is still a close above
+                                  # the handle's intraday high and the stop is the handle's intraday low
+  vcp:
+    enabled: true
+    short_range_sessions: 10
+    long_range_sessions: 50
+    max_range_ratio: 0.50
+    max_short_range_pct: 0.08
+    max_below_52w_high: 0.10
+    volume_dryup_ratio: 0.80      # 10-day avg vol / 50-day avg vol
+    trigger_lookback_sessions: 10 # base measured through t-1, trigger = close > prior 10-day high
+  high52_breakout:
+    enabled: false
+    min_volume_ratio: 1.5
+
+# ------------------------------------------------------------ Phase 3: backtest
+risk:
+  stop_methods: [atr, structure]
+  default_stop_method: atr
+  atr_stop_multiple: 2.0
+  structure_stop_buffer: 0.005    # below swing low / handle low
+  max_stop_distance: 0.10         # skip signal if stop is > 10% below entry
+  min_stop_distance: 0.01
+  target_r_multiple: 2.0
+  time_stop_sessions: 20
+  same_bar_stop_and_target: stop
+
+backtest:
+  start_date: 2020-01-01          # first date signals may be taken (after warm-up)
+  end_date: null                  # null = latest stored session
+  entry: next_open
+  skip_if_open_below_stop: true
+  max_entry_gap_above_signal_close: 0.03
+  exit_variants:
+    - name: fixed_2r
+      target_r: 2.0
+      trailing: null
+      partials: []
+    - name: atr_trail
+      target_r: null
+      trailing: {type: atr, multiple: 3.0, activate_at_r: 1.0}
+      partials: []
+    - name: partial_1r_2r
+      target_r: null
+      trailing: {type: atr, multiple: 3.0, activate_at_r: 2.0}
+      partials:
+        - {at_r: 1.0, fraction: 0.33, move_stop_to_breakeven: true}
+        - {at_r: 2.0, fraction: 0.33, move_stop_to_breakeven: false}
+  regime_filter_variants: [true, false]
+  same_day_signal_priority: [breakout, cup_handle, vcp, pullback, high52_breakout]
+  same_day_tiebreak: rs_rank
+
+portfolio:
+  initial_capital: 1000000
+  risk_per_trade: 0.01
+  max_open_positions: 6
+  max_per_sector: 2
+  max_position_frac: 0.20
+  monthly_loss_limit: 0.06        # realised + open MTM vs month-start equity; blocks new entries
+  quantity_rounding: floor
+
+regime:
+  enabled: true
+  index: nifty50
+  no_new_longs_below_sma: 200
+  reduced_size_below_sma: 50
+  reduced_size_factor: 0.5
+
+events:
+  enabled: true
+  results_blackout_sessions: 5
+  skip_fno_ban: true
+  unknown_results_date_policy: allow   # allow | block
+  # corporate events that are NOT price-adjusted (only splits/bonuses are); a backtest trade open
+  # across one of these ex-dates is skipped instead of being hit by an artificial price move
+  skip_trades_spanning_events: [demerger, arrangement, rights]
+
+costs:
+  brokerage_pct: 0.0
+  brokerage_flat_per_order: 0.0
+  stt_buy_pct: 0.001
+  stt_sell_pct: 0.001
+  exchange_txn_pct: 0.0000297
+  sebi_fee_per_crore: 10
+  stamp_duty_buy_pct: 0.00015
+  gst_pct: 0.18                   # on brokerage + exchange + SEBI
+  dp_charge_per_scrip_sell_day: 15.93
+  slippage_round_trip: 0.0025
+  slippage_round_trip_low_turnover: 0.0040
+  low_turnover_threshold_cr: 25
+
+tax:
+  stcg_rate: 0.20
+  fy_start_month: 4               # April
+  offset_losses_within_fy: true
+  carry_forward_losses: false
+  surcharge_and_cess: false
+  benchmark_ltcg_rate: 0.125      # Nifty B&H and the 13% fund, applied on exit
+  benchmark_ltcg_exemption: 125000
+  ltcg_rate: 0.125                # strategies holding > ltcg_holding_days (momentum)
+  ltcg_exemption_per_fy: 125000
+  ltcg_holding_days: 365
+
+benchmarks:
+  nifty_buy_hold: {index: nifty50, apply_costs: true}
+  fixed_cagr_fund: {cagr: 0.13, label: "13% CAGR mutual fund"}
+  include_momentum: true
+
+metrics:
+  risk_free_rate: 0.065
+  sessions_per_year: 252
+  sanity_flags: {max_win_rate: 0.70, max_sharpe: 3.0}   # beyond these => flag as likely leakage
+
+# -------------------------------------------------------- Phase 4: momentum
+momentum:
+  rebalance: first_session_of_month
+  lookback_months: [6, 12]
+  skip_recent_months: 1
+  lookback_weights: {m6: 0.5, m12: 0.5}
+  volatility_sessions: 252
+  hold_top_n: 25
+  exit_rank_below: 50
+  min_avg_turnover_cr: 10
+  weighting: equal
+  rebalance_existing_to_equal: false  # true = trim/top-up holdings to equal weight each month (more turnover)
+  min_history_sessions: 273           # 12 months + the skipped month
+  exit_on_index_removal: true
+  start_date: 2020-01-01
+  reference_indices: [nifty200_momentum30, nifty_alpha50]   # NSE factor indices shown for comparison
+  # the momentum variant the daily pipeline runs live (accepted in experiment momentum_drawdown_v1)
+  live: {regime_mode: half, abs_momentum: false, lowvol_weight: 0.0}
+
+# --------------------------------------------------------------- Phase 5: ML
+ml:
+  label:
+    horizon_sessions: 20
+    target_r: 2.0
+    stop_method: atr
+  excursions:
+    enabled: true
+    unit: atr
+    quantiles: [0.25, 0.50, 0.75]
+  classifier: lightgbm
+  baseline: logistic_regression
+  calibration: isotonic
+  calibration_min_samples_isotonic: 1000   # below this, fall back to Platt
+  validation:
+    scheme: walk_forward_expanding
+    test_fold: calendar_year
+    purge_sessions: 20
+    embargo_sessions: 20
+    final_holdout_months: 6
+    min_train_samples: 500
+    inner_cv_folds: 3
+  tuning:
+    method: random_search
+    n_iter: 30
+    lightgbm_space:
+      num_leaves: [7, 15, 31]
+      max_depth: [3, 4, 5, -1]
+      learning_rate: [0.02, 0.05, 0.1]
+      n_estimators: [200, 400, 800]
+      min_child_samples: [20, 50, 100]
+      subsample: [0.7, 0.9, 1.0]
+      colsample_bytree: [0.6, 0.8, 1.0]
+      reg_lambda: [0.0, 1.0, 5.0]
+  features:
+    include_fii_dii: false        # no free bulk history; enable only once enough is collected
+    include_delivery: true
+    include_results_distance: true
+    breadth_universe: nifty500
+  selection:
+    min_probability: 0.45
+    min_ev_pct: 0.005
+    top_n_per_day: 3
+  reports:
+    calibration_buckets: 10
+    shap_sample_size: 2000
+  # ---- pre-registered Phase 5 plan (committed before any model was trained, 2026-09-30) ----
+  walk_forward:
+    first_train_start: 2020-01-01
+    test_folds: [2022, 2023, 2024, 2025, 2026]   # calendar years; 2026 fold ends where the holdout starts
+    holdout_start: 2026-04-01                     # final 6 months: evaluated ONCE, at the very end
+    calibration_frac: 0.2                         # last 20% of each training window calibrates probabilities
+  missing_results_sessions: 60                    # days-to-results when no meeting is announced yet
+  decision_rule: >-
+    Out-of-sample window = the five test folds (2022-01-01 .. 2026-03-31). ML is accepted only if, on that
+    window, (1) LightGBM beats logistic regression on pooled AUC, (2) the calibrated probabilities are within
+    5 points of the realised hit rate in every bucket holding >= 200 signals, and (3) the rules+ML portfolio
+    (headline exit rules, ranking by expected value, config selection thresholds) beats the rules-only
+    portfolio on post-tax CAGR AND Sharpe over the same window. Otherwise we report that ML does not beat
+    rules-only after costs. The holdout is then evaluated once for whichever setting is reported.
+
+# ---------------------------------------------------- Phase 6: daily pipeline
+pipeline:
+  account_capital: 1000000         # your capital for suggested quantities (edit to match your account)
+  momentum_capital_frac: 1.0       # share of account_capital allocated to the momentum portfolio
+  swing_mode: watchlist            # watchlist = swing setups shown as unproven ideas (no accepted model)
+  latest_backtest_for_setup_stats: true   # show each setup's historical hit rate / net R from the latest backtest
+  positions_columns: [symbol, strategy, qty, entry_date, entry_price, stop, target, notes]
+  event_warning_sessions: 5        # warn when a corporate event / results is this close for a held stock
+  earliest_run_ist: "16:30"
+  recommended_schedule_ist: "18:30"   # bhavcopy/delivery usually published by then
+  skip_holidays: true
+  source_retries: 3
+  source_retry_wait_minutes: 15
+  shortlist_max: 10
+  output_formats: [html, csv]
+  tradingview_url: "https://www.tradingview.com/chart/?symbol=NSE:{symbol}"
+
+notifications:
+  telegram: {enabled: false, bot_token_env: SWING_TELEGRAM_TOKEN, chat_id_env: SWING_TELEGRAM_CHAT_ID}
+  email: {enabled: false, smtp_host_env: SWING_SMTP_HOST, smtp_port: 587, user_env: SWING_SMTP_USER,
+          password_env: SWING_SMTP_PASSWORD, to_env: SWING_EMAIL_TO}
+  notify_on: [shortlist, failure, drift]
+
+analyze:
+  fuzzy_cutoff: 0.6
+  max_suggestions: 5
+  near_setup_max_distance: 0.05
+  confidence_buckets: {low: 0.0, medium: 0.40, high: 0.55}
+  own_history_lookback_years: 5
+
+# ------------------------------------------------ Phase 7: tracking + retraining
+tracking:
+  outcome_horizon_sessions: 20
+  dashboard_rolling_trades: 30
+  drift:
+    min_closed_trades: 30
+    max_win_rate_shortfall: 0.10
+    psi_threshold: 0.25
+    psi_bins: 10
+    recent_sessions: 60           # signals in the last N sessions are compared with the training period
+    # signal-level features only: market-wide state (breadth, VIX, Nifty vs SMA200) moves slowly, so any
+    # 60-session window sits in one or two bins of the long-run distribution and would always "drift"
+    psi_features: [rsi, volume_ratio, range_ratio, rs_rank, atr_pct, dist_ema20, dist_sma200, pct_from_high52,
+                   log_turnover_cr]
+  retrain:
+    enabled: true
+    schedule: weekly              # weekly = first daily run of each ISO week; monthly = first run of each month
+    on_drift: true
+    drift_min_days_between: 3     # a standing drift alert retrains early at most every N days
+    champion_eval_months: 6       # most recent OOS window
+    champion_metric: log_loss     # secondary: top-N EV after costs
+    min_improvement: 0.0
+  paper:
+    enabled: true
+    start_date: 2026-09-30        # paper trading starts here (as-if-live from this date on)
+    initial_capital: 1000000
+    use_portfolio_rules: true
+
+# ---------------------------------------------------------------- API / jobs
+api:
+  prefix: /swing
+  job_workers: 1                  # heavy jobs run one at a time
+  job_retention_days: 30
+
+# ------------------------------------------------ pre-registered swing experiment (2026-09-30)
+# Fixed BEFORE running (committed first). Choose on `selection`, confirm on `validation`;
+# `holdout` stays untouched for Phase 5. Each variant = the headline backtest settings plus overrides.
+experiments:
+  swing_cost_aware_v1:
+    selection:  {start: 2020-01-01, end: 2024-12-31}
+    validation: {start: 2025-01-01, end: 2026-03-31}
+    holdout:    {start: 2026-04-01, end: null}
+    decision_rule: >-
+      Pick the variant with the highest post-tax CAGR on `selection` among those whose post-tax Sharpe
+      beats the baseline's there. Accept it only if on `validation` it beats both the baseline and Nifty 50
+      buy-and-hold (post-tax CAGR). Otherwise report that no swing variant qualified.
+    baseline: {exit: fixed_2r, stop_method: atr, regime_filter: true}
+    variants:
+      long_hold:      {exit: atr_trail, time_stop_sessions: 60}
+      wide_3r:        {atr_stop_multiple: 3.0, target_r: 3.0, time_stop_sessions: 40}
+      liquid_25cr:    {min_turnover_cr: 25}
+      momentum_top50: {momentum_rank_max: 50}
+      combo_trail:    {exit: atr_trail, time_stop_sessions: 60, min_turnover_cr: 25, momentum_rank_max: 50}
+      combo_wide:     {atr_stop_multiple: 3.0, target_r: 3.0, time_stop_sessions: 40, min_turnover_cr: 25, momentum_rank_max: 50}
+  momentum_drawdown_v1:
+    # pre-registered 2026-09-30 before running; momentum variants = momentum settings plus overrides
+    selection:  {start: 2020-01-01, end: 2024-12-31}
+    validation: {start: 2025-01-01, end: 2026-03-31}
+    holdout:    {start: 2026-04-01, end: null}
+    decision_rule: >-
+      Among variants whose post-tax max drawdown on `selection` is smaller than plain momentum's, pick the one
+      with the highest post-tax Sharpe on `selection`. Accept it only if on `validation` it has a higher
+      post-tax Sharpe AND a smaller max drawdown than plain momentum. (Plain momentum's holdout result was
+      already seen in the Phase 5 report; the holdout is evaluated once more only for an accepted variant.)
+    variants:
+      regime_cash:  {regime_mode: cash}
+      regime_half:  {regime_mode: half}
+      abs_momentum: {abs_momentum: true}
+      lowvol_blend: {lowvol_weight: 0.3}
+      combo:        {regime_mode: half, abs_momentum: true}

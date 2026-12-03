@@ -1,0 +1,27 @@
+{% extends "base.html" %}
+{% block title %}Swing{% endblock %}
+{% block content %}
+{% if survivorship.warning %}
+<div class="card warn"><b>Survivorship bias:</b> {{ survivorship.warning }}</div>
+{% endif %}
+<div class="card">
+  <h2 style="margin-top:0; font-size:1.1rem">Last data update</h2>
+  {% if last %}
+  <div class="grid">
+    <div class="stat"><span class="muted">Status</span><b class="{{ 'ok' if last.status == 'ok' else 'err' }}">{{ last.status }}</b></div>
+    <div class="stat"><span class="muted">Latest session</span><b>{{ last.latest_session }}</b></div>
+    <div class="stat"><span class="muted">Duration</span><b>{{ last.duration_seconds }} s</b></div>
+    <div class="stat"><span class="muted">Failures</span><b>{{ last.failures | length }}</b></div>
+  </div>
+  {% if last.failures %}
+  <ul>{% for f in last.failures %}<li class="err">{{ f.step }}: {{ f.error }}</li>{% endfor %}</ul>
+  {% endif %}
+  {% else %}
+  <p class="muted">No update has run yet. Run <code>python -m swing.main update-data</code> or <code>POST {{ base }}/update-data</code>.</p>
+  {% endif %}
+</div>
+<div class="card">
+  <h2 style="margin-top:0; font-size:1.1rem">Coming in later phases</h2>
+  <p class="muted">Scan (2) · Backtest (3) · Momentum (4) · Models (5) · Shortlist &amp; analyze (6) · Tracking &amp; paper trading (7)</p>
+</div>
+{% endblock %}

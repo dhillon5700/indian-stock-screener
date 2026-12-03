@@ -1,0 +1,9 @@
+[Unit]
+Description=Run the swing daily pipeline at 18:30 IST on weekdays
+
+[Timer]
+OnCalendar=Mon..Fri 18:30 Asia/Kolkata
+Persistent=true
+
+[Install]
+WantedBy=timers.target

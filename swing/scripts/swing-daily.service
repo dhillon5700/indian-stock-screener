@@ -1,0 +1,13 @@
+# Cloud VM (systemd). Copy to /etc/systemd/system/, adjust paths/user, then:
+#   sudo systemctl daemon-reload && sudo systemctl enable --now swing-daily.timer
+[Unit]
+Description=Swing research daily pipeline (educational research tool, not investment advice)
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=swing
+WorkingDirectory=/opt/Stock_Screener
+Environment=SWING_PYTHON=/opt/conda/envs/screener/bin/python
+EnvironmentFile=-/opt/Stock_Screener/.swing.env
+ExecStart=/opt/Stock_Screener/swing/scripts/run_daily.sh

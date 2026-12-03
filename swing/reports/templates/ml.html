@@ -1,0 +1,37 @@
+{% extends "base.html" %}
+{% block title %}ML evaluation{% endblock %}
+{% block heading %}ML evaluation {{ data.run_id }} (model {{ data.model_version }}){% endblock %}
+{% block content %}
+{% set e = data.evaluation %}{% set d = data.decision %}
+<div class="card {% if not d.accepted %}warn{% endif %}"><h2 style="margin-top:0;font-size:1.1rem">Verdict: {{ d.verdict }}</h2>
+<ul><li>LightGBM beats logistic regression on pooled out-of-sample AUC: <b>{{ d.lgbm_beats_logit_auc }}</b>
+  ({{ e.p_lgbm.auc_pooled|num(3) }} vs {{ e.p_logit.auc_pooled|num(3) }})</li>
+<li>Calibration within 5 points in every bucket with at least 200 signals: <b>{{ d.calibration_within_5pts }}</b></li>
+<li>Rules+ML portfolio beats rules-only on post-tax CAGR and Sharpe ({{ data.oos_window.start }} .. {{ data.oos_window.end }}): <b>{{ d.ml_portfolio_beats_rules }}</b></li></ul>
+<p class="muted">Pre-registered rule: {{ data.decision_rule }}</p></div>
+<div class="card table-wrap"><h2 style="margin-top:0;font-size:1.1rem">Out-of-sample portfolios (post-tax)</h2>
+<table><tr><th>Strategy</th><th>Trades</th><th>CAGR</th><th>Sharpe</th><th>Max DD</th></tr>
+{% set p = data.portfolios_oos %}
+<tr><td>rules only</td><td>{{ p.rules_only.trades }}</td><td>{{ p.rules_only.cagr_post_tax|pct }}</td><td>{{ p.rules_only.sharpe|num }}</td><td>{{ p.rules_only.max_drawdown|pct }}</td></tr>
+<tr><td>rules + ML (EV ranking)</td><td>{{ p.rules_plus_ml.trades }}</td><td>{{ p.rules_plus_ml.cagr_post_tax|pct }}</td><td>{{ p.rules_plus_ml.sharpe|num }}</td><td>{{ p.rules_plus_ml.max_drawdown|pct }}</td></tr>
+<tr><td>momentum</td><td></td><td>{{ p.momentum.cagr_post_tax|pct }}</td><td>{{ p.momentum.sharpe|num }}</td><td>{{ p.momentum.max_drawdown|pct }}</td></tr>
+{% for k, b in p.benchmarks | dictsort %}<tr><td>{{ k }}</td><td></td><td>{{ b.cagr|pct }}</td><td>{{ b.sharpe|num }}</td><td>{{ b.max_drawdown|pct }}</td></tr>{% endfor %}
+</table></div>
+<div class="card table-wrap"><h2 style="margin-top:0;font-size:1.1rem">AUC by fold</h2>
+<table><tr><th>Model</th>{% for y in e.p_lgbm.auc_by_fold %}<th>{{ y }}</th>{% endfor %}<th>pooled</th><th>Brier</th></tr>
+{% for m in ["p_lgbm", "p_logit"] %}<tr><td>{{ m }}</td>{% for y, a in e[m].auc_by_fold.items() %}<td>{{ a|num(3) }}</td>{% endfor %}<td>{{ e[m].auc_pooled|num(3) }}</td><td>{{ e[m].brier|num(4) }}</td></tr>{% endfor %}
+</table>
+<p>Top decile of predicted probability: hit rate {{ e.top_decile_vs_rest.top_decile_hit_rate|pct(1) }}, mean net R {{ e.top_decile_vs_rest.top_decile_mean_r_net|num(3) }} vs rest {{ e.top_decile_vs_rest.rest_mean_r_net|num(3) }}.</p></div>
+<div class="card"><img alt="calibration" style="max-width:100%" src="data:image/png;base64,{{ charts.calibration_png }}">
+<img alt="shap" style="max-width:100%" src="data:image/png;base64,{{ charts.shap_png }}"></div>
+<div class="card table-wrap"><h2 style="margin-top:0;font-size:1.1rem">Calibration (LightGBM)</h2>
+<table><tr><th>Bucket</th><th>n</th><th>Predicted</th><th>Actual</th></tr>
+{% for b in e.p_lgbm.calibration %}<tr><td>{{ b.bucket }}</td><td>{{ b.n }}</td><td>{{ b.predicted|pct(1) }}</td><td>{{ b.actual|pct(1) }}</td></tr>{% endfor %}</table></div>
+<div class="card table-wrap"><h2 style="margin-top:0;font-size:1.1rem">By year / regime</h2>
+<table><tr><th>Group</th><th>n</th><th>Hit rate</th><th>Detail</th></tr>
+{% for y, g in e.by_year.items() %}<tr><td>{{ y }}</td><td>{{ g.n }}</td><td>{{ g.hit_rate|pct(1) }}</td><td>mean net R {{ g.mean_r_net|num(3) }}</td></tr>{% endfor %}
+{% for k, g in e.by_regime.items() %}<tr><td>{{ k }}</td><td>{{ g.n }}</td><td>{{ g.hit_rate|pct(1) }}</td><td>AUC {{ g.auc_lgbm|num(3) }}</td></tr>{% endfor %}
+</table>
+<p class="muted">Excursion quantile coverage (actual below predicted): {% for k, c in e.excursion_quantile_coverage.items() %}{{ k }} {{ c.actual_below|pct(0) }} (nominal {{ c.nominal|pct(0) }}){% if not loop.last %}; {% endif %}{% endfor %}</p></div>
+<div class="card"><h2 style="margin-top:0;font-size:1.1rem">Final holdout (evaluated once)</h2><p>{{ data.holdout }}</p></div>
+{% endblock %}

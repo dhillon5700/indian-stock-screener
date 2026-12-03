@@ -1,0 +1,29 @@
+{% extends "base.html" %}
+{% block title %}Universe{% endblock %}
+{% block heading %}Point-in-time {{ data.index }} on {{ data.date }}{% endblock %}
+{% block content %}
+{% if data.survivorship.warning %}
+<div class="card warn"><b>Survivorship bias:</b> {{ data.survivorship.warning }}</div>
+{% endif %}
+<form class="card" method="get">
+  <input type="hidden" name="format" value="html">
+  <label>Date <input type="date" name="date" value="{{ data.date }}"></label>
+  <button type="submit">Show</button>
+</form>
+<div class="card">
+  <div class="grid">
+    <div class="stat"><span class="muted">Members</span><b>{{ data.count }}</b></div>
+    {% for k, v in data.by_cap_bucket | dictsort %}
+    <div class="stat"><span class="muted">{{ k }}</span><b>{{ v }}</b></div>
+    {% endfor %}
+  </div>
+</div>
+<div class="card table-wrap">
+  <table>
+    <tr><th>Symbol</th><th>Company</th><th>Cap bucket</th><th>Sector</th></tr>
+    {% for m in data.members %}
+    <tr><td>{{ m.symbol }}</td><td>{{ m.company_name or '' }}</td><td>{{ m.cap_bucket }}</td><td>{{ m.sector }}</td></tr>
+    {% endfor %}
+  </table>
+</div>
+{% endblock %}

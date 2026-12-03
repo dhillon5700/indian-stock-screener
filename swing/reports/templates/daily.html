@@ -1,0 +1,47 @@
+{% extends "base.html" %}
+{% block title %}Daily {{ data.date }}{% endblock %}
+{% block heading %}Daily report: {{ data.date }}{% endblock %}
+{% block content %}
+{% set r = data.regime %}{% set m = data.momentum %}
+{% if data.warnings %}<div class="card warn"><b>Warnings</b><ul>{% for w in data.warnings %}<li>{{ w }}</li>{% endfor %}</ul></div>{% endif %}
+<div class="card"><h2 style="margin-top:0;font-size:1.1rem">Market regime</h2>
+<div class="grid">
+  <div class="stat"><span class="muted">Nifty 50</span><b>{{ r.nifty_close|num(0) }}</b></div>
+  <div class="stat"><span class="muted">vs 200-day avg</span><b class="{{ 'ok' if r.above_sma200 else 'err' }}">{{ r.nifty_vs_sma200_pct|pct(1) }}</b></div>
+  <div class="stat"><span class="muted">20-day return</span><b>{{ r.nifty_ret_20d|pct(1) }}</b></div>
+  {% if r.india_vix %}<div class="stat"><span class="muted">India VIX</span><b>{{ r.india_vix|num(1) }}</b></div>{% endif %}
+</div>
+<p><b>Momentum:</b> {{ r.momentum_rule }}<br><b>Swing:</b> {{ r.swing_rule }}</p></div>
+
+<div class="card table-wrap"><h2 style="margin-top:0;font-size:1.1rem">Momentum portfolio (core)</h2>
+<p class="muted">Target {{ m.target_names }} names, about Rs {{ m.per_name_value|num(0) }} each ({{ m.regime_mode }} mode when Nifty is below its 200-day average). Next session {{ m.next_session }}.</p>
+{% if m.rebalance_at_next_open %}
+  <p><b>Rebalance at the next open ({{ m.next_session }}):</b></p>
+  <table><tr><th>Side</th><th>Symbol</th><th>Qty</th><th>Rank</th><th>Last close</th><th>Reason</th></tr>
+  {% for o in m.orders.sell %}<tr><td class="err">SELL</td><td>{{ o.symbol }}</td><td>{{ o.qty }}</td><td></td><td></td><td>{{ o.reason }}</td></tr>{% endfor %}
+  {% for o in m.orders.buy %}<tr><td class="ok">BUY</td><td>{{ o.symbol }}</td><td>{{ o.qty }}</td><td>{{ o.rank }}</td><td>{{ o.last_close|num }}</td><td>top ranked, not held</td></tr>{% endfor %}
+  {% if not m.orders.sell and not m.orders.buy %}<tr><td colspan="6">No changes.</td></tr>{% endif %}</table>
+{% else %}
+  <p>No rebalance tomorrow. If the month ended today it would sell {{ m.preview.would_sell|map(attribute='symbol')|list }} and buy {{ m.preview.would_buy }}.</p>
+{% endif %}
+{% if m.holdings %}<table><tr><th>Holding</th><th>Qty</th><th>Entry</th><th>Last</th><th>P&amp;L</th><th>Rank</th><th>Status</th></tr>
+{% for h in m.holdings %}<tr><td>{{ h.symbol }}</td><td>{{ h.qty }}</td><td>{{ h.entry_price|num }}</td><td>{{ h.last_close|num }}</td><td>{{ h.pnl_pct|pct(1) }}</td><td>{{ h.rank or '-' }}</td><td>{{ h.status }}</td></tr>{% endfor %}</table>{% endif %}
+<details><summary>Top {{ m.top|length }} ranks today</summary><p>{% for t in m.top %}{{ t.rank }}. {{ t.symbol }}{% if not loop.last %}, {% endif %}{% endfor %}</p></details>
+</div>
+
+<div class="card table-wrap"><h2 style="margin-top:0;font-size:1.1rem">Your open positions</h2>
+{% if data.positions %}<table><tr><th>Symbol</th><th>Strategy</th><th>Qty</th><th>Entry</th><th>Last</th><th>P&amp;L</th><th>Stop</th><th>Target</th><th>Alerts</th></tr>
+{% for p in data.positions %}<tr><td>{{ p.symbol }}</td><td>{{ p.strategy }}</td><td>{{ p.qty }}</td><td>{{ p.entry_price|num }}</td><td>{{ p.last_close|num }}</td>
+<td>{{ p.pnl_pct|pct(1) }}</td><td>{{ p.stop|num }}</td><td>{{ p.target|num }}</td><td class="err">{{ p.alerts|join("; ") }}</td></tr>{% endfor %}</table>
+{% else %}<p class="muted">No positions file yet: add one via PUT /swing/positions or {{ "swing/storage/positions.csv" }}.</p>{% endif %}</div>
+
+<div class="card table-wrap"><h2 style="margin-top:0;font-size:1.1rem">Swing watchlist (unproven)</h2>
+<p class="warn" style="padding:.4rem">{{ data.watchlist_note }}</p>
+<table><tr><th>Symbol</th><th>Setup</th><th>Close</th><th>Stop</th><th>Target</th><th>Risk</th><th>R:R</th><th>Qty</th><th>RS</th><th>Setup history</th><th>Notes</th><th>Chart</th></tr>
+{% for w in data.watchlist %}<tr><td>{{ w.symbol }}</td><td>{{ w.setup }}</td><td>{{ w.close|num }}</td><td>{{ w.stop|num }}</td><td>{{ w.target|num }}</td>
+<td>{{ w.risk_pct|pct(1) }}</td><td>{{ w.rr|num(1) }}</td><td>{{ w.qty }}</td><td>{{ w.rs_rank|num(0) }}</td>
+<td>{% if w.setup_hit_rate is not none %}hit {{ w.setup_hit_rate|pct(0) }}, net {{ w.setup_mean_r_net|num(2) }}R{% endif %}</td>
+<td>{{ w.notes }}</td><td><a href="{{ w.tradingview }}" target="_blank" rel="noopener">TradingView</a></td></tr>
+{% else %}<tr><td colspan="12" class="muted">No setups passed the trend filter today.</td></tr>{% endfor %}</table></div>
+<p class="muted">Generated {{ data.generated_at }}.{% if data.update %} Data update {{ data.update.run_id }}: {{ data.update.status }} in {{ data.update.duration_seconds }}s.{% endif %}</p>
+{% endblock %}

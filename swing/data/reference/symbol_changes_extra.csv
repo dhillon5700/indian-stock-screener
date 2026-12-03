@@ -1,0 +1,5 @@
+# Symbol changes missing from NSE's symbolchange.csv (checked 2026-09-30). Merged into symbol_changes on update.
+old_symbol,new_symbol,change_date,company_name,source
+BURGERKING,RBA,2022-02-17,Restaurant Brands Asia Ltd. (formerly Burger King India Ltd.),NSE circular NSE/CML/51298 dated 2022-02-11
+WABCOINDIA,ZFCVINDIA,2022-04-01,ZF Commercial Vehicle Control Systems India Ltd. (formerly WABCO India Ltd.),NSE circular NSE/CML/51782 dated 2022-03-28
+PHILIPCARB,PCBL,2022-01-13,PCBL Ltd. (formerly Phillips Carbon Black Ltd.),NSE corporate announcement 'Name and Symbol Change' (PHILIPCARB) dated 2022-01-07
